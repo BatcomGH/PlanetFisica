@@ -190,15 +190,27 @@ float fbm3(vec3 p) {
   return 0.56 * snoise(p) + 0.28 * snoise(p * 2.13) + 0.16 * snoise(p * 4.41);
 }
 
-//Relieve planetario suave para sombreado sutil cerca del terminador solar
-float sampleRelief(vec3 p) {
-  return fbm3(p * 4.8) * 0.65 + snoise(p * 14.5) * 0.22;
+//Relieve planetario continuo que incorpora octavas finas gradualmente según la distancia a cámara
+float sampleRelief(vec3 p, float dMid, float dFine) {
+  float h = fbm3(p * 4.8) * 0.65 + snoise(p * 14.5) * 0.22;
+  if (dMid > 0.001) {
+    h += (snoise(p * 68.0) * 0.11 + snoise(p * 210.0) * 0.055) * dMid;
+  }
+  if (dFine > 0.001) {
+    h += (snoise(p * 680.0) * 0.028 + snoise(p * 1950.0) * 0.014) * dFine;
+  }
+  return h;
 }
 
 void main() {
   vec3 p = normalize(vPlanetDir);
   vec3 nWorld = normalize(vWorldNormal);
-  vec3 viewDir = normalize(vCamOffset);
+  float camDist = length(vCamOffset);
+  vec3 viewDir = vCamOffset / max(camDist, 1.0);
+
+  //Factores continuos sin escalones para revelar detalle orbital -> mesoescala -> regolito cercano
+  float dMid = smoothstep(380000.0, 26000.0, camDist);
+  float dFine = smoothstep(72000.0, 4200.0, camDist);
 
   //Deformación de dominio suave para contornos eólicos naturales de las regiones marcianas
   vec3 warp = vec3(
@@ -211,10 +223,14 @@ void main() {
   float macroFbm = fbm5(p * 3.1 + warp * 0.55);
   float fineDust = fbm3(p * 18.0 + warp * 0.9);
   float microGrain = snoise(p * 44.0) * 0.5 + 0.5;
+  float mesoDunes = dMid > 0.001 ? snoise(p * 145.0 + warp * 1.4) * dMid : 0.0;
+  float nearRegolith = dFine > 0.001
+    ? (snoise(p * 520.0) * 0.6 + snoise(p * 1650.0) * 0.4) * dFine
+    : 0.0;
 
   //Dicotomía hemisférica suave de Marte (tierras altas australes más oscuras que planicies boreales)
   float dichotomy = smoothstep(-0.28, 0.32, pWarped.y) * 0.22 - 0.11;
-  float tone = dichotomy + macroFbm * 0.36 + fineDust * 0.10;
+  float tone = dichotomy + macroFbm * 0.36 + fineDust * 0.10 + mesoDunes * 0.075 + nearRegolith * 0.055;
 
   //Regiones reales IAU suavizadas en la esfera 3D (Syrtis Major, Isidis, Hellas, Acidalia, Tharsis, etc.)
   for (int i = 0; i < ${REGION_COUNT}; i++) {
@@ -259,17 +275,18 @@ void main() {
   vec3 iceColor = mix(vec3(0.58, 0.49, 0.42), vec3(0.78, 0.73, 0.67), smoothstep(0.2, 0.9, iceMask));
   albedo = mix(albedo, iceColor, iceMask * 0.92);
 
-  //Gradiente tangencial 3D muy sutil para relieve natural junto al terminador (sin estrías ni brillo)
+  //Gradiente tangencial 3D continuo con paso adaptativo a la altitud para revelar relieve sin saltos
   vec3 upRef = abs(p.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 t1 = normalize(cross(upRef, p));
   vec3 t2 = cross(p, t1);
-  float eps = 0.003;
-  float hC = sampleRelief(p);
-  float h1 = sampleRelief(normalize(p + t1 * eps));
-  float h2 = sampleRelief(normalize(p + t2 * eps));
+  float eps = mix(0.0028, 0.00028, dFine);
+  float hC = sampleRelief(p, dMid, dFine);
+  float h1 = sampleRelief(normalize(p + t1 * eps), dMid, dFine);
+  float h2 = sampleRelief(normalize(p + t2 * eps), dMid, dFine);
   vec3 planetGrad = (t1 * (h1 - hC) + t2 * (h2 - hC)) / eps;
   vec3 worldGrad = uFromPlanetMat * planetGrad;
-  vec3 surfNormal = normalize(nWorld - worldGrad * 0.014);
+  float reliefStrength = mix(0.014, 0.0045, dFine);
+  vec3 surfNormal = normalize(nWorld - worldGrad * reliefStrength);
 
   //Iluminación difusa mate tipo Oren-Nayar / regolito polvoriento alimentada únicamente por el Sol
   float ndotlGeom = dot(nWorld, uSunDir);
@@ -315,7 +332,7 @@ void main() {
 
 //Crea el globo planetario completo de Marte a escala 1:1 (shader 3D continuo sin costuras ni pixelado)
 export function createMarsPlanetGlobe(): THREE.Mesh {
-  const radius = JEZERO_LANDING_RADIUS - 250;
+  const radius = JEZERO_LANDING_RADIUS - 460;
   const geo = new THREE.SphereGeometry(radius, 192, 128);
   geo.computeBoundingSphere();
 

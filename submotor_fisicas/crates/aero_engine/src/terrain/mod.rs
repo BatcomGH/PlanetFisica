@@ -6,7 +6,171 @@ use rapier3d_f64::parry::shape::HeightFieldFlags;
 use rapier3d_f64::parry::utils::Array2;
 use rapier3d_f64::prelude::{ColliderBuilder, Vector};
 
+use crate::config::JEZERO_LANDING_RADIUS_M;
 use crate::math::frames::Vec3Local;
+
+//Parámetros topográficos exactos del corredor Mars 2020 en Jezero (sincronizados 1:1 con marsTerrain.ts)
+const JEZERO_CENTER_X_M: f64 = 7_250.0;
+const JEZERO_CENTER_Z_M: f64 = 3_827.0;
+const JEZERO_RADIUS_M: f64 = 22_500.0;
+
+//Cráteres secundarios reales y de referencia: [cx, cz, radio, profundidad, borde]
+const LOCAL_CRATERS: [[f64; 5]; 9] = [
+    [-3_150.0, -1_850.0, 450.0, 48.0, 12.0],
+    [1_450.0, 1_200.0, 180.0, 19.0, 4.5],
+    [-1_150.0, 920.0, 110.0, 11.0, 2.8],
+    [410.0, -280.0, 32.0, 3.6, 0.9],
+    [-210.0, -340.0, 24.0, 2.7, 0.7],
+    [620.0, 390.0, 42.0, 4.4, 1.1],
+    [-540.0, -190.0, 28.0, 3.1, 0.8],
+    [86.0, -62.0, 14.0, 1.5, 0.35],
+    [-74.0, 58.0, 12.0, 1.3, 0.3],
+];
+
+//Caída exacta por curvatura esférica de Marte (R = 3,386,931 m) en el marco tangente LOCAL
+#[inline]
+pub fn mars_curvature_drop(x: f64, z: f64) -> f64 {
+    let r2 = x * x + z * z;
+    let r_sq = JEZERO_LANDING_RADIUS_M * JEZERO_LANDING_RADIUS_M;
+    if r2 >= r_sq * 0.25 {
+        return -r2 / (2.0 * JEZERO_LANDING_RADIUS_M);
+    }
+    (r_sq - r2).sqrt() - JEZERO_LANDING_RADIUS_M
+}
+
+//Elevación topográfica bruta del corredor Mars 2020 (idéntica a sampleJezeroElevation en marsTerrain.ts)
+#[inline]
+pub fn sample_jezero_elevation_raw(x: f64, z: f64) -> f64 {
+    let jx = x - JEZERO_CENTER_X_M;
+    let jz = z - JEZERO_CENTER_Z_M;
+    let j_dist = jx.hypot(jz);
+    let j_angle = jz.atan2(jx);
+
+    let mut h = 0.0;
+
+    //1. Pared y borde elevado del Cráter Jezero (45 km de diámetro)
+    if j_dist > 16_500.0 {
+        let rim_t = ((j_dist - 16_500.0) / 5_600.0).min(1.0);
+        let rim_climb = rim_t * rim_t * (3.0 - 2.0 * rim_t);
+        let west_w = 0.68 + 0.36 * (-j_angle.cos()).max(0.0);
+        let crest_u = (j_dist - JEZERO_RADIUS_M) / 3_600.0;
+        let rim_crest = (-crest_u * crest_u).exp() * 280.0 * west_w;
+        let ridge_var =
+            1.0 + 0.14 * (j_angle * 5.0 + 0.6).sin() + 0.09 * (j_angle * 11.0 - 0.9).cos();
+        let outer_decay = if j_dist > JEZERO_RADIUS_M {
+            (-(j_dist - JEZERO_RADIUS_M) / 26_000.0).exp()
+        } else {
+            1.0
+        };
+        h += (rim_climb * 780.0 * west_w * outer_decay + rim_crest) * ridge_var;
+    }
+
+    //Valle Neretva Vallis cortando el borde occidental del cráter hacia el delta
+    if x < -4_200.0 && x > -34_000.0 {
+        let canyon_z = -3_200.0 + (x + 5_000.0) * 0.16 + (x * 0.00055).sin() * 950.0;
+        let dz_c = z - canyon_z;
+        let half_w = 1_550.0;
+        if dz_c.abs() < half_w * 2.2 {
+            let c_prof = (-(dz_c * dz_c) / (half_w * half_w)).exp();
+            let len_mask = ((-x - 4_200.0) / 3_500.0).clamp(0.0, 1.0)
+                * ((34_000.0 + x) / 6_000.0).clamp(0.0, 1.0);
+            h -= 520.0 * c_prof * len_mask;
+        }
+    }
+
+    //2. Delta Fluvial Occidental (~2.3 km al NO de Octavia E. Butler, escarpe 45-60 m)
+    let dx_apex = x + 5_400.0;
+    let dz_apex = z + 3_300.0;
+    let dist_apex = dx_apex.hypot(dz_apex);
+    if dist_apex < 5_200.0 && dx_apex > -1_200.0 && dz_apex > -1_600.0 {
+        let fan_angle = dz_apex.atan2(dx_apex) - 0.52;
+        if fan_angle.abs() < 0.72 {
+            let ang_mask = 1.0 - (fan_angle / 0.72).powi(2);
+            let scarp_edge = 3_900.0 + (fan_angle * 7.0).sin() * 260.0;
+            let radial_t = ((scarp_edge - dist_apex) / 340.0).clamp(0.0, 1.0);
+            let scarp = radial_t * radial_t * (3.0 - 2.0 * radial_t);
+            let strata_step = (radial_t * core::f64::consts::PI * 3.0).sin() * 2.2;
+            let apex_slope = ((scarp_edge - dist_apex) * 0.0055).max(0.0);
+            h += (48.0 + apex_slope + strata_step) * scarp * ang_mask * ang_mask;
+        }
+    }
+
+    //3. Formación Máaz (piso suave < 5° en el entorno del aterrizaje) + micro-relieve
+    let maaz_broad = (x * 0.0042 + 0.3).sin() * (z * 0.0038 - 0.4).cos() * 3.2
+        + (x * 0.011 - z * 0.009 + 0.8).sin() * 1.1;
+    let regolith_micro = (x * 0.065 + z * 0.032).sin() * 0.22
+        + (x * 0.16 - z * 0.13).cos() * 0.09;
+    h += maaz_broad + regolith_micro;
+
+    //4. Unidad Séítah (crestas fracturadas + megaripples de 1-2 m al suroeste)
+    let sdx = x + 1_050.0;
+    let sdz = z - 780.0;
+    let sd2 = sdx * sdx + sdz * sdz;
+    if sd2 < 1_100.0 * 1_100.0 {
+        let u = 1.0 - sd2.sqrt() / 1_100.0;
+        let mask = u * u * (3.0 - 2.0 * u);
+        let ripples = (x * 0.36 + z * 0.22).sin() * 1.35;
+        let bedrock = (x * 0.025 - z * 0.032).cos() * 4.2 + (x * 0.07 + z * 0.05).sin() * 1.6;
+        h += (ripples + bedrock - 3.5) * mask;
+    }
+
+    //5. Fracturas Nili Fossae (oeste > 18 km) y bajada hacia Isidis Planitia (este)
+    if x < -18_000.0 {
+        let nf_mask = ((-x - 18_000.0) / 18_000.0).min(1.0);
+        let graben = ((x * 0.45 + z * 0.89) * 0.00055).sin();
+        let trench = if graben > 0.55 {
+            -(graben - 0.55) * 950.0
+        } else {
+            0.0
+        };
+        h += (320.0 + trench) * nf_mask;
+    } else if x > 26_000.0 {
+        let isidis_mask = ((x - 26_000.0) / 28_000.0).min(1.0);
+        h -= 420.0 * isidis_mask;
+    }
+
+    //6. Cráteres locales en la cuenca (incluyendo Belva junto al frente del delta)
+    for c in &LOCAL_CRATERS {
+        let dx = x - c[0];
+        let dz = z - c[1];
+        let rad = c[2];
+        let d2 = dx * dx + dz * dz;
+        let max_r = rad * 1.6;
+        if d2 >= max_r * max_r {
+            continue;
+        }
+        let rn = d2.sqrt() / rad;
+        if rn < 1.0 {
+            let bowl = 1.0 - rn * rn;
+            h -= c[3] * bowl * bowl;
+        }
+        let d_rim = rn - 1.05;
+        h += c[4] * (-d_rim * d_rim * 14.0).exp();
+    }
+
+    //Funde suavemente el relieve local entre 46 km y 64.5 km hasta empatar a -460 m con el globo 1:1
+    let radial_dist = x.hypot(z);
+    if radial_dist > 46_000.0 {
+        let fade_t = ((radial_dist - 46_000.0) / 18_500.0).min(1.0);
+        let smooth = fade_t * fade_t * (3.0 - 2.0 * fade_t);
+        h = h * (1.0 - smooth) - 460.0 * smooth;
+    }
+
+    h
+}
+
+//Radio radial planetocéntrico exacto de la superficie marciana en cualquier posición LOCAL del planeta
+#[inline]
+pub fn sample_global_mars_surface_radius(pos_local: Vec3Local) -> f64 {
+    let radial_horiz = pos_local.x().hypot(pos_local.z());
+    let zero_offset = sample_jezero_elevation_raw(0.0, 0.0);
+    if radial_horiz < 64_500.0 && pos_local.y() > -JEZERO_LANDING_RADIUS_M * 0.5 {
+        JEZERO_LANDING_RADIUS_M + (sample_jezero_elevation_raw(pos_local.x(), pos_local.z()) - zero_offset)
+    } else {
+        //Empata exactamente con el radio del globo planetario 1:1 fuera del corredor de Jezero
+        JEZERO_LANDING_RADIUS_M - 460.0 - zero_offset
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoilClass {
@@ -99,18 +263,24 @@ pub enum TerrainProfile {
 #[derive(Debug, Clone)]
 pub struct MarsTerrainDem {
     pub profile: TerrainProfile,
+    pub center_x_m: f64,
+    pub center_z_m: f64,
     pub extent_x_m: f64,
     pub extent_z_m: f64,
     pub grid_subdivs: usize,
+    zero_elev_offset_m: f64,
 }
 
 impl MarsTerrainDem {
     pub fn jezero_default() -> Self {
         Self {
             profile: TerrainProfile::JezeroLandingZone,
-            extent_x_m: 1_024.0,
-            extent_z_m: 1_024.0,
+            center_x_m: 0.0,
+            center_z_m: 0.0,
+            extent_x_m: 1_280.0,
+            extent_z_m: 1_280.0,
             grid_subdivs: 128,
+            zero_elev_offset_m: sample_jezero_elevation_raw(0.0, 0.0),
         }
     }
 
@@ -120,9 +290,12 @@ impl MarsTerrainDem {
                 base_y_m: 0.0,
                 soil: SoilClass::CompactedRegolith,
             },
+            center_x_m: 0.0,
+            center_z_m: 0.0,
             extent_x_m: extent_m.max(10.0),
             extent_z_m: extent_m.max(10.0),
             grid_subdivs: grid_subdivs.max(4),
+            zero_elev_offset_m: 0.0,
         }
     }
 
@@ -139,13 +312,22 @@ impl MarsTerrainDem {
                 soil,
                 obstacle,
             },
+            center_x_m: 0.0,
+            center_z_m: 0.0,
             extent_x_m: extent_m.max(10.0),
             extent_z_m: extent_m.max(10.0),
             grid_subdivs: grid_subdivs.max(8),
+            zero_elev_offset_m: 0.0,
         }
     }
 
-    //Evalúa altura y(x, z) en marco LOCAL (m)
+    #[inline]
+    pub fn is_inside_patch(&self, x: f64, z: f64) -> bool {
+        (x - self.center_x_m).abs() <= self.extent_x_m * 0.5
+            && (z - self.center_z_m).abs() <= self.extent_z_m * 0.5
+    }
+
+    //Evalúa altura y(x, z) en marco LOCAL (m) exactamente sincronizada con marsTerrain.ts
     #[inline]
     pub fn sample_height(&self, x: f64, z: f64) -> f64 {
         match &self.profile {
@@ -171,20 +353,8 @@ impl MarsTerrainDem {
                 h
             }
             TerrainProfile::JezeroLandingZone => {
-                //Ondulación suave < 4° de Formación Máaz + borde de Séítah al suroeste
-                let maaz = (x * 0.0042 + 0.3).sin() * (z * 0.0038 - 0.4).cos() * 2.4
-                    + (x * 0.011 - z * 0.009 + 0.8).sin() * 0.8;
-                let sdx = x + 320.0;
-                let sdz = z - 260.0;
-                let sd2 = sdx * sdx + sdz * sdz;
-                let seitah = if sd2 < 240.0 * 240.0 {
-                    let u = 1.0 - sd2.sqrt() / 240.0;
-                    let mask = u * u * (3.0 - 2.0 * u);
-                    (x * 0.25 + z * 0.18).sin() * 1.1 * mask
-                } else {
-                    0.0
-                };
-                maaz + seitah
+                (sample_jezero_elevation_raw(x, z) - self.zero_elev_offset_m)
+                    + mars_curvature_drop(x, z)
             }
         }
     }
@@ -194,9 +364,9 @@ impl MarsTerrainDem {
         match &self.profile {
             TerrainProfile::Flat { soil, .. } | TerrainProfile::PlanarSlope { soil, .. } => *soil,
             TerrainProfile::JezeroLandingZone => {
-                let sdx = x + 320.0;
-                let sdz = z - 260.0;
-                if sdx * sdx + sdz * sdz < 220.0 * 220.0 {
+                let sdx = x + 1_050.0;
+                let sdz = z - 780.0;
+                if sdx * sdx + sdz * sdz < 1_100.0 * 1_100.0 {
                     SoilClass::LooseSand
                 } else {
                     SoilClass::CompactedRegolith
@@ -219,8 +389,8 @@ impl MarsTerrainDem {
         (h_c, normal, self.sample_soil(x, z))
     }
 
-    //Construye el colisionador HeightField f64 de Rapier alineado con sample_height(x, z)
-    pub fn build_heightfield_collider(&self) -> ColliderBuilder {
+    //Construye la geometría HeightField f64 compartida centrada en (center_x_m, center_z_m)
+    pub fn build_heightfield_shape(&self) -> rapier3d_f64::prelude::SharedShape {
         let n = self.grid_subdivs.max(2);
         let verts = n + 1;
         let half_x = self.extent_x_m * 0.5;
@@ -229,20 +399,28 @@ impl MarsTerrainDem {
         //En Parry HeightField3: fila (row) avanza en +Z, columna (col) avanza en +X; Array2 es columna-mayor
         let mut heights = Array2::repeat(verts, verts, 0.0_f64);
         for col_x in 0..verts {
-            let x = -half_x + (col_x as f64 / n as f64) * self.extent_x_m;
+            let x = self.center_x_m - half_x + (col_x as f64 / n as f64) * self.extent_x_m;
             for row_z in 0..verts {
-                let z = -half_z + (row_z as f64 / n as f64) * self.extent_z_m;
+                let z = self.center_z_m - half_z + (row_z as f64 / n as f64) * self.extent_z_m;
                 heights[(row_z, col_x)] = self.sample_height(x, z);
             }
         }
 
-        let base_soil = self.sample_soil(0.0, 0.0).properties();
-        ColliderBuilder::heightfield_with_flags(
+        rapier3d_f64::prelude::SharedShape::heightfield_with_flags(
             heights,
             Vector::new(self.extent_x_m, 1.0, self.extent_z_m),
             HeightFieldFlags::FIX_INTERNAL_EDGES,
         )
-        .friction(base_soil.static_friction)
-        .restitution(base_soil.restitution)
+    }
+
+    //Construye el colisionador HeightField f64 de Rapier centrado en (center_x_m, center_z_m)
+    pub fn build_heightfield_collider(&self) -> ColliderBuilder {
+        let base_soil = self
+            .sample_soil(self.center_x_m, self.center_z_m)
+            .properties();
+        ColliderBuilder::new(self.build_heightfield_shape())
+            .translation(Vector::new(self.center_x_m, 0.0, self.center_z_m))
+            .friction(base_soil.static_friction)
+            .restitution(base_soil.restitution)
     }
 }

@@ -3,14 +3,21 @@ import { JEZERO_LANDING_RADIUS } from "../physics/marsEnvironment";
 
 //Sección detallada de superficie Mars 2020 en Cráter Jezero (marte_sup_mars2020.md):
 //Origen (0, 0) = Octavia E. Butler (18.4447°N, 77.4508°E, -2,569 m MOLA), +X=Este, +Z=Sur
-//3 mallas anidadas curvadas sobre la esfera 1:1 de Marte (1 km físico + 16 km cuenca/delta + 130 km corredor)
+//Malla continua hiperbólica sin costuras (disco 129 km) + parche dinámico fino de seguimiento gradual
 export const MARS_CORE_SIZE = 1024;
 export const MARS_CORE_SEGMENTS = 192;
-const MID_SIZE = 16000;
-const MID_SEGMENTS = 168;
-const MACRO_SIZE = 130000;
-const MACRO_SEGMENTS = 168;
+const CONTINUOUS_RADIUS_M = 64500;
+const CONTINUOUS_SEGMENTS = 224;
+const CONTINUOUS_HYPERBOLIC_K = 4.3;
+const DETAIL_PATCH_SIZE_M = 1280;
+const DETAIL_PATCH_SEGMENTS = 128;
 const ROCK_INSTANCE_COUNT = 640;
+
+const SCRATCH_ROCK_POS = new THREE.Vector3();
+const SCRATCH_ROCK_QUAT = new THREE.Quaternion();
+const SCRATCH_ROCK_EULER = new THREE.Euler();
+const SCRATCH_ROCK_SCALE = new THREE.Vector3();
+const SCRATCH_ROCK_MAT = new THREE.Matrix4();
 
 //Centro del Cráter Jezero (45 km Ø) respecto a Octavia E. Butler:
 //Δlon = +0.1292° -> +7,250 m Este; Δlat = -0.0647° -> +3,827 m Sur
@@ -154,12 +161,12 @@ export function sampleJezeroElevation(x: number, z: number): number {
     h += rim * Math.exp(-dRim * dRim * 14);
   }
 
-  //Funde suavemente el relieve local en radio circular (46-64.5 km) hasta empatar a -260 m con el globo 1:1
+  //Funde suavemente el relieve local en radio circular (46-64.5 km) hasta empatar a -460 m con el globo 1:1
   const radialDist = Math.hypot(x, z);
   if (radialDist > 46000) {
     const fadeT = Math.min(1, (radialDist - 46000) / 18500);
     const smooth = fadeT * fadeT * (3 - 2 * fadeT);
-    h = h * (1 - smooth) - 260 * smooth;
+    h = h * (1 - smooth) - 460 * smooth;
   }
 
   return h;
@@ -170,8 +177,24 @@ export function sampleMarsWorldY(x: number, z: number): number {
   return sampleJezeroElevation(x, z) + marsCurvatureDrop(x, z);
 }
 
-//Texturas PBR procedurales de regolito marciano con muestreo multiescala (1 m a 125 km sin mosaico)
-function createMarsSurfaceMaterial(): THREE.MeshStandardMaterial {
+interface MarsSurfaceUniforms {
+  uCraftAlt: { value: number };
+  uFadeCenter: { value: THREE.Vector2 };
+  uFadeInnerR: { value: number };
+  uFadeOuterR: { value: number };
+  uGlobalOpacity: { value: number };
+  uCutoutCenter: { value: THREE.Vector2 };
+  uCutoutRadius: { value: number };
+  uCutoutActive: { value: number };
+}
+
+interface MarsTexturePair {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+}
+
+//Genera texturas PBR procedurales compartidas por la malla continua y el parche dinámico
+function createMarsSurfaceTextures(): MarsTexturePair {
   const size = 512;
   const colorCanvas = document.createElement("canvas");
   colorCanvas.width = size;
@@ -246,16 +269,55 @@ function createMarsSurfaceMaterial(): THREE.MeshStandardMaterial {
   bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.anisotropy = 8;
 
+  return { map, bumpMap };
+}
+
+//Material PBR con octavas logarítmicas continuas (sin bandas de transición) y fundido circular suave
+function createProgressiveMarsMaterial(
+  textures: MarsTexturePair,
+  cacheKey: string,
+  fadeInnerR: number,
+  fadeOuterR: number,
+  transparentEdge: boolean,
+  initialDepthWrite: boolean,
+  polygonOffsetFactor: number,
+): { material: THREE.MeshStandardMaterial; uniforms: MarsSurfaceUniforms } {
+  const uniforms: MarsSurfaceUniforms = {
+    uCraftAlt: { value: 135000 },
+    uFadeCenter: { value: new THREE.Vector2(0, 0) },
+    uFadeInnerR: { value: fadeInnerR },
+    uFadeOuterR: { value: fadeOuterR },
+    uGlobalOpacity: { value: 1.0 },
+    uCutoutCenter: { value: new THREE.Vector2(0, 0) },
+    uCutoutRadius: { value: 405 },
+    uCutoutActive: { value: 0.0 },
+  };
+
   const mat = new THREE.MeshStandardMaterial({
-    map,
-    bumpMap,
-    bumpScale: 0.14,
+    map: textures.map,
+    bumpMap: textures.bumpMap,
+    bumpScale: 0.16,
     vertexColors: true,
     roughness: 0.93,
     metalness: 0.02,
+    transparent: transparentEdge,
+    depthWrite: initialDepthWrite,
+    polygonOffset: polygonOffsetFactor !== 0,
+    polygonOffsetFactor,
+    polygonOffsetUnits: polygonOffsetFactor,
   });
 
+  mat.customProgramCacheKey = () => cacheKey;
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCraftAlt = uniforms.uCraftAlt;
+    shader.uniforms.uFadeCenter = uniforms.uFadeCenter;
+    shader.uniforms.uFadeInnerR = uniforms.uFadeInnerR;
+    shader.uniforms.uFadeOuterR = uniforms.uFadeOuterR;
+    shader.uniforms.uGlobalOpacity = uniforms.uGlobalOpacity;
+    shader.uniforms.uCutoutCenter = uniforms.uCutoutCenter;
+    shader.uniforms.uCutoutRadius = uniforms.uCutoutRadius;
+    shader.uniforms.uCutoutActive = uniforms.uCutoutActive;
+
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
@@ -274,30 +336,81 @@ vCamDist = length(mvPosition.xyz);`,
       .replace(
         "#include <common>",
         `#include <common>
+uniform float uCraftAlt;
+uniform vec2 uFadeCenter;
+uniform float uFadeInnerR;
+uniform float uFadeOuterR;
+uniform float uGlobalOpacity;
+uniform vec2 uCutoutCenter;
+uniform float uCutoutRadius;
+uniform float uCutoutActive;
 varying vec2 vTerrainXZ;
 varying float vCamDist;`,
       )
       .replace(
         "#include <map_fragment>",
         `#ifdef USE_MAP
-  vec3 cNear = texture2D(map, vTerrainXZ * 0.14).rgb;
-  vec3 cMid = texture2D(map, vTerrainXZ * 0.015 + vec2(0.37, 0.19)).rgb;
-  vec2 rotMacro = mat2(0.8, -0.6, 0.6, 0.8) * vTerrainXZ;
-  vec3 cMacroA = texture2D(map, vTerrainXZ * 0.00095 + vec2(0.71, 0.53)).rgb;
-  vec3 cMacroB = texture2D(map, rotMacro * 0.00062 + vec2(0.23, 0.81)).rgb;
-  vec3 cMacro = mix(cMacroA, cMacroB, 0.5);
-  float midBlend = smoothstep(80.0, 900.0, vCamDist);
-  float macroBlend = smoothstep(1500.0, 18000.0, vCamDist);
-  float orbitalBlend = smoothstep(24000.0, 75000.0, vCamDist);
-  vec3 detail = mix(cNear * 0.55 + cMid * 0.45, cMid * 0.55 + cMacro * 0.45, midBlend);
-  detail = mix(detail, cMacro * 0.65 + vec3(0.56, 0.34, 0.22) * 0.35, macroBlend);
-  detail = mix(detail, vec3(0.58, 0.34, 0.21), orbitalBlend * 0.65);
-  diffuseColor.rgb *= detail * 1.15;
+  //Mezcla logarítmica continua entre 5 octavas espaciales (1 m -> 8 km) sin saltos visibles de LOD
+  float logD = clamp(log2(max(vCamDist, 4.0) * 0.125), 0.0, 12.0);
+  float oct = logD * 0.34;
+  float idx = floor(oct);
+  float frac = smoothstep(0.0, 1.0, fract(oct));
+  float f0 = 0.22 / pow(3.6, idx);
+  float f1 = f0 / 3.6;
+  float f2 = f1 / 3.6;
+
+  mat2 rotA = mat2(0.8, -0.6, 0.6, 0.8);
+  mat2 rotB = mat2(0.6, 0.8, -0.8, 0.6);
+  vec3 c0 = texture2D(map, vTerrainXZ * f0).rgb;
+  vec3 c1 = texture2D(map, (rotA * vTerrainXZ) * f1 + vec2(0.37, 0.19)).rgb;
+  vec3 c2 = texture2D(map, (rotB * vTerrainXZ) * f2 + vec2(0.71, 0.53)).rgb;
+
+  vec3 detail = mix(c0 * 0.58 + c1 * 0.42, c1 * 0.58 + c2 * 0.42, frac);
+  float altMicro = smoothstep(65000.0, 1500.0, uCraftAlt);
+  float orbitalSmooth = smoothstep(28000.0, 105000.0, vCamDist);
+  vec3 baseTone = vec3(0.57, 0.34, 0.21);
+  detail = mix(mix(baseTone, detail, 0.45 + 0.55 * altMicro), baseTone, orbitalSmooth * 0.62);
+  diffuseColor.rgb *= detail * 1.16;
+
+  //Cede profundidad al parche cercano una vez opaco para evitar cortes en cráteres cóncavos
+  if (uCutoutActive > 0.5 && length(vTerrainXZ - uCutoutCenter) < uCutoutRadius) {
+    discard;
+  }
+
+  //Fundido radial circular suave para eliminar bordes cuadrados entre mallas y contra el globo 1:1
+  float rFromCenter = length(vTerrainXZ - uFadeCenter);
+  float edgeMask = 1.0 - smoothstep(uFadeInnerR, uFadeOuterR, rFromCenter);
+  diffuseColor.a *= clamp(edgeMask * uGlobalOpacity, 0.0, 1.0);
+  if (diffuseColor.a < 0.005) {
+    discard;
+  }
 #endif`,
       );
   };
 
-  return mat;
+  return { material: mat, uniforms };
+}
+
+//Calcula la normal analítica exacta del terreno (elimina facetas y bandas de sombreado al variar densidad)
+function sampleAnalyticalNormalY(
+  x: number,
+  z: number,
+  outNormals: Float32Array,
+  vIdx: number,
+): number {
+  const eps = 1.5;
+  const hL = sampleMarsWorldY(x - eps, z);
+  const hR = sampleMarsWorldY(x + eps, z);
+  const hD = sampleMarsWorldY(x, z - eps);
+  const hU = sampleMarsWorldY(x, z + eps);
+  const nx = -(hR - hL) / (2 * eps);
+  const nz = -(hU - hD) / (2 * eps);
+  const invLen = 1 / Math.hypot(nx, 1, nz);
+  const base = vIdx * 3;
+  outNormals[base] = nx * invLen;
+  outNormals[base + 1] = invLen;
+  outNormals[base + 2] = nz * invLen;
+  return invLen;
 }
 
 //Colorea las unidades geológicas de marte_sup_mars2020.md (Máaz, Séítah, Delta Occidental, bordes)
@@ -354,26 +467,53 @@ function writeJezeroVertexColor(
   colors[base + 2] = b;
 }
 
-//Construye el parche físico central (1,024 m x 1,024 m) y el heightfield exacto de Rapier
-function buildCorePatchAndHeights(): {
-  geometry: THREE.BufferGeometry;
-  rapierHeights: Float32Array;
-} {
+//Construye el heightfield base compatible con marsDescentPhysics (1,024 m x 1,024 m)
+function buildCoreRapierHeights(): Float32Array {
   const vertsPerSide = MARS_CORE_SEGMENTS + 1;
-  const vertCount = vertsPerSide * vertsPerSide;
   const half = MARS_CORE_SIZE * 0.5;
   const step = MARS_CORE_SIZE / MARS_CORE_SEGMENTS;
-
-  const positions = new Float32Array(vertCount * 3);
-  const uvs = new Float32Array(vertCount * 2);
-  const colors = new Float32Array(vertCount * 3);
-  const elevations = new Float32Array(vertCount);
-  const rapierHeights = new Float32Array(vertCount);
+  const rapierHeights = new Float32Array(vertsPerSide * vertsPerSide);
 
   for (let row = 0; row < vertsPerSide; row = (row + 1) | 0) {
     const z = -half + row * step;
     for (let col = 0; col < vertsPerSide; col = (col + 1) | 0) {
       const x = -half + col * step;
+      rapierHeights[col * vertsPerSide + row] = sampleMarsWorldY(x, z);
+    }
+  }
+  return rapierHeights;
+}
+
+//Construye una única malla circular continua con densidad hiperbólica suave (cero cortes ni 3 niveles)
+function buildContinuousJezeroDiskMesh(material: THREE.Material): THREE.Mesh {
+  const segs = CONTINUOUS_SEGMENTS;
+  const vertsPerSide = segs + 1;
+  const vertCount = vertsPerSide * vertsPerSide;
+  const invSinhK = 1 / Math.sinh(CONTINUOUS_HYPERBOLIC_K);
+
+  const positions = new Float32Array(vertCount * 3);
+  const normals = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const colors = new Float32Array(vertCount * 3);
+
+  for (let row = 0; row < vertsPerSide; row = (row + 1) | 0) {
+    const v = -1 + (2 * row) / segs;
+    const v2Half = 0.5 * v * v;
+    for (let col = 0; col < vertsPerSide; col = (col + 1) | 0) {
+      const u = -1 + (2 * col) / segs;
+      const u2Half = 0.5 * u * u;
+
+      //Mapeo elíptico suave cuadrado -> disco circular sin polos ni esquinas
+      const dx = u * Math.sqrt(Math.max(0, 1 - v2Half));
+      const dz = v * Math.sqrt(Math.max(0, 1 - u2Half));
+      const rUnit = Math.hypot(dx, dz);
+      const rScaled =
+        rUnit > 1e-7
+          ? (CONTINUOUS_RADIUS_M * Math.sinh(CONTINUOUS_HYPERBOLIC_K * rUnit) * invSinhK) / rUnit
+          : 0;
+
+      const x = dx * rScaled;
+      const z = dz * rScaled;
       const elev = sampleJezeroElevation(x, z);
       const y = elev + marsCurvatureDrop(x, z);
 
@@ -381,19 +521,18 @@ function buildCorePatchAndHeights(): {
       positions[vIdx * 3] = x;
       positions[vIdx * 3 + 1] = y;
       positions[vIdx * 3 + 2] = z;
-      uvs[vIdx * 2] = col / MARS_CORE_SEGMENTS;
-      uvs[vIdx * 2 + 1] = row / MARS_CORE_SEGMENTS;
-      elevations[vIdx] = elev;
+      uvs[vIdx * 2] = col / segs;
+      uvs[vIdx * 2 + 1] = row / segs;
 
-      //Orden columna-mayor exacto de Rapier heightfield
-      rapierHeights[col * vertsPerSide + row] = y;
+      const ny = sampleAnalyticalNormalY(x, z, normals, vIdx);
+      writeJezeroVertexColor(colors, vIdx, x, elev, z, ny);
     }
   }
 
-  const indices = new Uint32Array(MARS_CORE_SEGMENTS * MARS_CORE_SEGMENTS * 6);
+  const indices = new Uint32Array(segs * segs * 6);
   let ptr = 0;
-  for (let row = 0; row < MARS_CORE_SEGMENTS; row = (row + 1) | 0) {
-    for (let col = 0; col < MARS_CORE_SEGMENTS; col = (col + 1) | 0) {
+  for (let row = 0; row < segs; row = (row + 1) | 0) {
+    for (let col = 0; col < segs; col = (col + 1) | 0) {
       const a = row * vertsPerSide + col;
       const b = a + 1;
       const c = a + vertsPerSide;
@@ -409,117 +548,151 @@ function buildCorePatchAndHeights(): {
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
   geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
-  geo.computeVertexNormals();
-
-  const normals = geo.getAttribute("normal");
-  for (let i = 0; i < vertCount; i = (i + 1) | 0) {
-    writeJezeroVertexColor(
-      colors,
-      i,
-      positions[i * 3] ?? 0,
-      elevations[i] ?? 0,
-      positions[i * 3 + 2] ?? 0,
-      normals.getY(i),
-    );
-  }
-  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  geo.computeBoundingSphere();
-
-  return { geometry: geo, rapierHeights };
-}
-
-//Construye una corona curvada LOD alrededor de un parche interior sin competencia de profundidad
-function buildRingLodMesh(
-  outerSize: number,
-  segments: number,
-  innerCutoutSize: number,
-  innerDip: number,
-  outerSkirtDip: number,
-  material: THREE.Material,
-): THREE.Mesh {
-  const vertsPerSide = segments + 1;
-  const vertCount = vertsPerSide * vertsPerSide;
-  const half = outerSize * 0.5;
-  const step = outerSize / segments;
-  const innerHalf = innerCutoutSize * 0.5;
-
-  const positions = new Float32Array(vertCount * 3);
-  const uvs = new Float32Array(vertCount * 2);
-  const colors = new Float32Array(vertCount * 3);
-  const elevations = new Float32Array(vertCount);
-
-  for (let row = 0; row < vertsPerSide; row = (row + 1) | 0) {
-    const z = -half + row * step;
-    for (let col = 0; col < vertsPerSide; col = (col + 1) | 0) {
-      const x = -half + col * step;
-      const elev = sampleJezeroElevation(x, z);
-      const maxAxis = Math.max(Math.abs(x), Math.abs(z));
-      let dip = 0;
-      if (maxAxis < innerHalf + step * 0.4) {
-        dip = innerDip;
-      } else if (outerSkirtDip > 0 && (row === 0 || row === segments || col === 0 || col === segments)) {
-        dip = outerSkirtDip;
-      }
-      const y = elev + marsCurvatureDrop(x, z) - dip;
-
-      const vIdx = row * vertsPerSide + col;
-      positions[vIdx * 3] = x;
-      positions[vIdx * 3 + 1] = y;
-      positions[vIdx * 3 + 2] = z;
-      uvs[vIdx * 2] = col / segments;
-      uvs[vIdx * 2 + 1] = row / segments;
-      elevations[vIdx] = elev;
-    }
-  }
-
-  const indexList: number[] = [];
-  for (let row = 0; row < segments; row = (row + 1) | 0) {
-    const zMid = -half + (row + 0.5) * step;
-    for (let col = 0; col < segments; col = (col + 1) | 0) {
-      const xMid = -half + (col + 0.5) * step;
-      if (Math.abs(xMid) < innerHalf - step * 0.8 && Math.abs(zMid) < innerHalf - step * 0.8) {
-        continue;
-      }
-      const a = row * vertsPerSide + col;
-      const b = a + 1;
-      const c = a + vertsPerSide;
-      const d = c + 1;
-      indexList.push(a, c, b, b, c, d);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
-  geo.setIndex(indexList);
-  geo.computeVertexNormals();
-
-  const normals = geo.getAttribute("normal");
-  for (let i = 0; i < vertCount; i = (i + 1) | 0) {
-    writeJezeroVertexColor(
-      colors,
-      i,
-      positions[i * 3] ?? 0,
-      elevations[i] ?? 0,
-      positions[i * 3 + 2] ?? 0,
-      normals.getY(i),
-    );
-  }
-  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   geo.computeBoundingSphere();
 
   const mesh = new THREE.Mesh(geo, material);
-  mesh.receiveShadow = false;
+  mesh.name = "MarsJezeroContinuousMesh";
+  mesh.receiveShadow = true;
   mesh.castShadow = false;
   mesh.matrixAutoUpdate = false;
   mesh.updateMatrix();
   return mesh;
 }
 
+//Parche dinámico de alta resolución (10 m/celda) que acompaña al vehículo y emerge gradualmente al descender
+interface DynamicDetailPatch {
+  mesh: THREE.Mesh;
+  positions: Float32Array;
+  normals: Float32Array;
+  colors: Float32Array;
+  posAttr: THREE.BufferAttribute;
+  normAttr: THREE.BufferAttribute;
+  colorAttr: THREE.BufferAttribute;
+  centerX: number;
+  centerZ: number;
+}
+
+function buildDynamicDetailPatch(material: THREE.Material): DynamicDetailPatch {
+  const segs = DETAIL_PATCH_SEGMENTS;
+  const vertsPerSide = segs + 1;
+  const vertCount = vertsPerSide * vertsPerSide;
+
+  const positions = new Float32Array(vertCount * 3);
+  const normals = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const colors = new Float32Array(vertCount * 3);
+
+  for (let row = 0; row < vertsPerSide; row = (row + 1) | 0) {
+    for (let col = 0; col < vertsPerSide; col = (col + 1) | 0) {
+      const vIdx = row * vertsPerSide + col;
+      uvs[vIdx * 2] = col / segs;
+      uvs[vIdx * 2 + 1] = row / segs;
+    }
+  }
+
+  const indices = new Uint32Array(segs * segs * 6);
+  let ptr = 0;
+  for (let row = 0; row < segs; row = (row + 1) | 0) {
+    for (let col = 0; col < segs; col = (col + 1) | 0) {
+      const a = row * vertsPerSide + col;
+      const b = a + 1;
+      const c = a + vertsPerSide;
+      const d = c + 1;
+      indices[ptr++] = a;
+      indices[ptr++] = c;
+      indices[ptr++] = b;
+      indices[ptr++] = b;
+      indices[ptr++] = c;
+      indices[ptr++] = d;
+    }
+  }
+
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  const normAttr = new THREE.BufferAttribute(normals, 3);
+  const colorAttr = new THREE.BufferAttribute(colors, 3);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", posAttr);
+  geo.setAttribute("normal", normAttr);
+  geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute("color", colorAttr);
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.name = "MarsDynamicClosePatch";
+  mesh.receiveShadow = true;
+  mesh.castShadow = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.frustumCulled = false;
+  mesh.updateMatrix();
+
+  const patch: DynamicDetailPatch = {
+    mesh,
+    positions,
+    normals,
+    colors,
+    posAttr,
+    normAttr,
+    colorAttr,
+    centerX: 1e9,
+    centerZ: 1e9,
+  };
+  rebuildDynamicDetailPatch(patch, 0, 0);
+  return patch;
+}
+
+//Reescribe in-place los buffers del parche cercano sin asignaciones al recolocar sobre la zona de descenso
+function rebuildDynamicDetailPatch(patch: DynamicDetailPatch, cx: number, cz: number): void {
+  const segs = DETAIL_PATCH_SEGMENTS;
+  const vertsPerSide = segs + 1;
+  const half = DETAIL_PATCH_SIZE_M * 0.5;
+  const step = DETAIL_PATCH_SIZE_M / segs;
+
+  for (let row = 0; row < vertsPerSide; row = (row + 1) | 0) {
+    const z = cz - half + row * step;
+    for (let col = 0; col < vertsPerSide; col = (col + 1) | 0) {
+      const x = cx - half + col * step;
+      const elev = sampleJezeroElevation(x, z);
+      const y = elev + marsCurvatureDrop(x, z) + 0.03;
+      const vIdx = row * vertsPerSide + col;
+      patch.positions[vIdx * 3] = x;
+      patch.positions[vIdx * 3 + 1] = y;
+      patch.positions[vIdx * 3 + 2] = z;
+
+      const ny = sampleAnalyticalNormalY(x, z, patch.normals, vIdx);
+      writeJezeroVertexColor(patch.colors, vIdx, x, elev, z, ny);
+    }
+  }
+
+  patch.centerX = cx;
+  patch.centerZ = cz;
+  patch.posAttr.needsUpdate = true;
+  patch.normAttr.needsUpdate = true;
+  patch.colorAttr.needsUpdate = true;
+  patch.mesh.geometry.computeBoundingSphere();
+}
+
+//Datos base preasignados para reposicionar y escalar gradualmente las rocas instanciadas (Zero-GC)
+interface RockScatterState {
+  mesh: THREE.InstancedMesh;
+  offsetsX: Float32Array;
+  offsetsZ: Float32Array;
+  baseScalesX: Float32Array;
+  baseScalesY: Float32Array;
+  baseScalesZ: Float32Array;
+  rotX: Float32Array;
+  rotY: Float32Array;
+  rotZ: Float32Array;
+  centerX: number;
+  centerZ: number;
+  lastReveal: number;
+}
+
 //Dispersa rocas basálticas de la formación Máaz y bloqueos del borde de Séítah en un solo draw call
-function buildInstancedMarsRocks(): THREE.InstancedMesh {
+function buildInstancedMarsRocks(): RockScatterState {
   const rockGeo = new THREE.IcosahedronGeometry(0.5, 1);
   const pos = rockGeo.getAttribute("position");
   for (let i = 0; i < pos.count; i = (i + 1) | 0) {
@@ -541,12 +714,16 @@ function buildInstancedMarsRocks(): THREE.InstancedMesh {
   instanced.castShadow = true;
   instanced.receiveShadow = true;
   instanced.matrixAutoUpdate = false;
+  instanced.frustumCulled = false;
 
-  const dummyPos = new THREE.Vector3();
-  const dummyQuat = new THREE.Quaternion();
-  const dummyEuler = new THREE.Euler();
-  const dummyScale = new THREE.Vector3();
-  const dummyMat = new THREE.Matrix4();
+  const offsetsX = new Float32Array(ROCK_INSTANCE_COUNT);
+  const offsetsZ = new Float32Array(ROCK_INSTANCE_COUNT);
+  const baseScalesX = new Float32Array(ROCK_INSTANCE_COUNT);
+  const baseScalesY = new Float32Array(ROCK_INSTANCE_COUNT);
+  const baseScalesZ = new Float32Array(ROCK_INSTANCE_COUNT);
+  const rotX = new Float32Array(ROCK_INSTANCE_COUNT);
+  const rotY = new Float32Array(ROCK_INSTANCE_COUNT);
+  const rotZ = new Float32Array(ROCK_INSTANCE_COUNT);
   const rockColor = new THREE.Color();
 
   let seed = 8831;
@@ -557,35 +734,76 @@ function buildInstancedMarsRocks(): THREE.InstancedMesh {
 
   for (let i = 0; i < ROCK_INSTANCE_COUNT; i = (i + 1) | 0) {
     const angle = nextRand() * Math.PI * 2;
-    const radius = 10 + Math.pow(nextRand(), 1.35) * 460;
-    const x = Math.cos(angle) * radius;
-    const z = Math.sin(angle) * radius;
-    const y = sampleMarsWorldY(x, z);
+    const radius = 10 + Math.pow(nextRand(), 1.35) * 480;
+    offsetsX[i] = Math.cos(angle) * radius;
+    offsetsZ[i] = Math.sin(angle) * radius;
 
     const sizeBase = 0.18 + Math.pow(nextRand(), 2.5) * 1.9;
-    const sx = sizeBase * (0.8 + nextRand() * 0.55);
-    const sy = sizeBase * (0.45 + nextRand() * 0.45);
-    const sz = sizeBase * (0.8 + nextRand() * 0.55);
-
-    dummyPos.set(x, y + sy * 0.22, z);
-    dummyEuler.set(nextRand() * 0.4, nextRand() * Math.PI * 2, nextRand() * 0.4);
-    dummyQuat.setFromEuler(dummyEuler);
-    dummyScale.set(sx, sy, sz);
-    dummyMat.compose(dummyPos, dummyQuat, dummyScale);
-    instanced.setMatrixAt(i, dummyMat);
+    baseScalesX[i] = sizeBase * (0.8 + nextRand() * 0.55);
+    baseScalesY[i] = sizeBase * (0.45 + nextRand() * 0.45);
+    baseScalesZ[i] = sizeBase * (0.8 + nextRand() * 0.55);
+    rotX[i] = nextRand() * 0.4;
+    rotY[i] = nextRand() * Math.PI * 2;
+    rotZ[i] = nextRand() * 0.4;
 
     const shade = 0.72 + nextRand() * 0.45;
     rockColor.setRGB(0.42 * shade, 0.3 * shade, 0.24 * shade);
     instanced.setColorAt(i, rockColor);
   }
-
-  instanced.instanceMatrix.needsUpdate = true;
   if (instanced.instanceColor !== null) {
     instanced.instanceColor.needsUpdate = true;
   }
-  instanced.computeBoundingSphere();
-  instanced.updateMatrix();
-  return instanced;
+
+  const state: RockScatterState = {
+    mesh: instanced,
+    offsetsX,
+    offsetsZ,
+    baseScalesX,
+    baseScalesY,
+    baseScalesZ,
+    rotX,
+    rotY,
+    rotZ,
+    centerX: 1e9,
+    centerZ: 1e9,
+    lastReveal: -1,
+  };
+  updateRockScatter(state, 0, 0, 1);
+  return state;
+}
+
+function updateRockScatter(state: RockScatterState, cx: number, cz: number, reveal: number): void {
+  const clamped = Math.max(0, Math.min(1, reveal));
+  state.mesh.visible = clamped > 0.01;
+  if (!state.mesh.visible) {
+    state.lastReveal = clamped;
+    return;
+  }
+  const moved = Math.abs(cx - state.centerX) > 1 || Math.abs(cz - state.centerZ) > 1;
+  if (!moved && Math.abs(clamped - state.lastReveal) < 0.03) {
+    return;
+  }
+  state.centerX = cx;
+  state.centerZ = cz;
+  state.lastReveal = clamped;
+
+  for (let i = 0; i < ROCK_INSTANCE_COUNT; i = (i + 1) | 0) {
+    const x = cx + (state.offsetsX[i] ?? 0);
+    const z = cz + (state.offsetsZ[i] ?? 0);
+    const y = sampleMarsWorldY(x, z);
+    const sx = (state.baseScalesX[i] ?? 0.3) * clamped;
+    const sy = (state.baseScalesY[i] ?? 0.2) * clamped;
+    const sz = (state.baseScalesZ[i] ?? 0.3) * clamped;
+
+    SCRATCH_ROCK_POS.set(x, y + sy * 0.22, z);
+    SCRATCH_ROCK_EULER.set(state.rotX[i] ?? 0, state.rotY[i] ?? 0, state.rotZ[i] ?? 0);
+    SCRATCH_ROCK_QUAT.setFromEuler(SCRATCH_ROCK_EULER);
+    SCRATCH_ROCK_SCALE.set(sx, sy, sz);
+    SCRATCH_ROCK_MAT.compose(SCRATCH_ROCK_POS, SCRATCH_ROCK_QUAT, SCRATCH_ROCK_SCALE);
+    state.mesh.setMatrixAt(i, SCRATCH_ROCK_MAT);
+  }
+  state.mesh.instanceMatrix.needsUpdate = true;
+  state.mesh.updateMatrix();
 }
 
 export interface MarsTerrainAsset {
@@ -593,32 +811,94 @@ export interface MarsTerrainAsset {
   readonly rapierHeights: Float32Array;
   readonly coreSize: number;
   readonly coreSegments: number;
+  readonly updateLod: (craftWorldX: number, craftWorldZ: number, altitudeAglM: number) => void;
 }
 
 export function createMarsJezeroDetail(): MarsTerrainAsset {
-  const material = createMarsSurfaceMaterial();
-  const { geometry: coreGeo, rapierHeights } = buildCorePatchAndHeights();
+  const textures = createMarsSurfaceTextures();
+  const rapierHeights = buildCoreRapierHeights();
 
-  const coreMesh = new THREE.Mesh(coreGeo, material);
-  coreMesh.receiveShadow = true;
-  coreMesh.castShadow = false;
-  coreMesh.matrixAutoUpdate = false;
-  coreMesh.updateMatrix();
+  //Malla continua sin costuras (129 km) con fundido circular suave hacia el globo planetario 1:1
+  const diskProg = createProgressiveMarsMaterial(
+    textures,
+    "mars_jezero_continuous_v3",
+    43000,
+    63800,
+    true,
+    true,
+    -1,
+  );
+  const continuousMesh = buildContinuousJezeroDiskMesh(diskProg.material);
+  continuousMesh.renderOrder = -2;
 
-  const midMesh = buildRingLodMesh(MID_SIZE, MID_SEGMENTS, MARS_CORE_SIZE, 2.5, 0, material);
-  const macroMesh = buildRingLodMesh(MACRO_SIZE, MACRO_SEGMENTS, MID_SIZE, 16, 0, material);
+  //Parche dinámico de alta resolución (10 m/celda) con borde circular transparente y emergencia gradual
+  const closeProg = createProgressiveMarsMaterial(
+    textures,
+    "mars_jezero_close_patch_v3",
+    420,
+    615,
+    true,
+    false,
+    -3,
+  );
+  const closePatch = buildDynamicDetailPatch(closeProg.material);
+  closePatch.mesh.renderOrder = -1;
   const rocks = buildInstancedMarsRocks();
 
   const group = new THREE.Group();
   group.name = "MarsJezeroCorridor1to1";
   group.matrixAutoUpdate = false;
-  group.add(coreMesh, midMesh, macroMesh, rocks);
+  group.add(continuousMesh, closePatch.mesh, rocks.mesh);
   group.updateMatrix();
+
+  const updateLod = (craftWorldX: number, craftWorldZ: number, altitudeAglM: number): void => {
+    const alt = Math.max(0, altitudeAglM);
+    diskProg.uniforms.uCraftAlt.value = alt;
+    closeProg.uniforms.uCraftAlt.value = alt;
+
+    //Funde gradualmente el corredor regional Jezero entre 125 km y 45 km (y 240->125 km radial)
+    const diskT = Math.max(0, Math.min(1, (125000 - alt) / 80000));
+    const diskSmooth = diskT * diskT * (3 - 2 * diskT);
+    const distFromJezero = Math.hypot(craftWorldX, craftWorldZ);
+    const rangeT = Math.max(0, Math.min(1, (240000 - distFromJezero) / 115000));
+    const rangeSmooth = rangeT * rangeT * (3 - 2 * rangeT);
+    const diskOpacity = diskSmooth * rangeSmooth;
+    diskProg.uniforms.uGlobalOpacity.value = diskOpacity;
+    continuousMesh.visible = diskOpacity > 0.008;
+
+    //Emerge gradualmente el parche fino de 10 m entre 9.5 km y 1.8 km AGL centrado bajo la nave
+    const closeT = Math.max(0, Math.min(1, (9500 - alt) / 7700));
+    const closeSmooth = closeT * closeT * (3 - 2 * closeT);
+    const inJezeroCorridor = distFromJezero < 62500;
+    const closeOpacity = inJezeroCorridor ? closeSmooth : 0;
+    closeProg.uniforms.uGlobalOpacity.value = closeOpacity;
+    closePatch.mesh.visible = closeOpacity > 0.008;
+
+    if (closePatch.mesh.visible) {
+      const snapX = Math.round(craftWorldX / 128) * 128;
+      const snapZ = Math.round(craftWorldZ / 128) * 128;
+      if (Math.abs(snapX - closePatch.centerX) > 256 || Math.abs(snapZ - closePatch.centerZ) > 256) {
+        rebuildDynamicDetailPatch(closePatch, snapX, snapZ);
+        closeProg.uniforms.uFadeCenter.value.set(snapX, snapZ);
+        diskProg.uniforms.uCutoutCenter.value.set(snapX, snapZ);
+      }
+    }
+
+    const closeFullyOpaque = closeOpacity > 0.995;
+    closeProg.material.depthWrite = closeFullyOpaque;
+    diskProg.uniforms.uCutoutActive.value = closeFullyOpaque ? 1.0 : 0.0;
+
+    //Escala suavemente las rocas basálticas entre 1,800 m y 350 m AGL sin aparición repentina
+    const rockT = Math.max(0, Math.min(1, (1800 - alt) / 1450));
+    const rockSmooth = inJezeroCorridor ? rockT * rockT * (3 - 2 * rockT) : 0;
+    updateRockScatter(rocks, closePatch.centerX, closePatch.centerZ, rockSmooth);
+  };
 
   return {
     group,
     rapierHeights,
     coreSize: MARS_CORE_SIZE,
     coreSegments: MARS_CORE_SEGMENTS,
+    updateLod,
   };
 }

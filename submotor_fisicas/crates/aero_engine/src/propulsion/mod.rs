@@ -84,6 +84,7 @@ pub struct PropulsionSystem {
     mle_net_thrust_n: [f64; MR80B_ENGINE_COUNT],
     drcs_net_thrust_n: [f64; DRCS_THRUSTER_COUNT],
     mle_operational_mask: u8,
+    mle_gnc_enable_mask: u8,
     engines_enabled: bool,
     drcs_enabled: bool,
     dry_mass_kg: f64,
@@ -175,6 +176,7 @@ impl PropulsionSystem {
             mle_net_thrust_n: [0.0; MR80B_ENGINE_COUNT],
             drcs_net_thrust_n: [0.0; DRCS_THRUSTER_COUNT],
             mle_operational_mask: 0xFF,
+            mle_gnc_enable_mask: 0xFF,
             engines_enabled: false,
             drcs_enabled: false,
             dry_mass_kg: dry,
@@ -216,6 +218,36 @@ impl PropulsionSystem {
     #[inline]
     pub fn is_mle_operational(&self, engine_index: usize) -> bool {
         engine_index < MR80B_ENGINE_COUNT && (self.mle_operational_mask & (1u8 << engine_index)) != 0
+    }
+
+    //Selecciona qué motores MLE habilita el GNC (ej. 0xFF para 8 MLE o 0x55 para 4 MLE en ConstVel)
+    #[inline]
+    pub fn set_mle_gnc_enable_mask(&mut self, mask: u8) {
+        self.mle_gnc_enable_mask = mask;
+        for i in 0..MR80B_ENGINE_COUNT {
+            if (mask & (1u8 << i)) == 0 {
+                self.commanded_throttle[i] = 0.0;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn effective_mle_mask(&self) -> u8 {
+        self.mle_operational_mask & self.mle_gnc_enable_mask
+    }
+
+    #[inline]
+    pub fn is_mle_active(&self, engine_index: usize) -> bool {
+        engine_index < MR80B_ENGINE_COUNT && (self.effective_mle_mask() & (1u8 << engine_index)) != 0
+    }
+
+    #[inline]
+    pub fn mle_actual_throttles(&self) -> [f64; MR80B_ENGINE_COUNT] {
+        let mut out = [0.0_f64; MR80B_ENGINE_COUNT];
+        for i in 0..MR80B_ENGINE_COUNT {
+            out[i] = self.mle_valves[i].actual_throttle();
+        }
+        out
     }
 
     #[inline]
@@ -292,7 +324,7 @@ impl PropulsionSystem {
             return;
         }
         for (idx, &u) in throttles.iter().enumerate() {
-            if !self.is_mle_operational(idx) || !u.is_finite() || u <= 1e-4 {
+            if !self.is_mle_active(idx) || !u.is_finite() || u <= 1e-4 {
                 self.commanded_throttle[idx] = 0.0;
             } else {
                 self.commanded_throttle[idx] = u.clamp(MR80B_MIN_THROTTLE, 1.0);
@@ -446,7 +478,7 @@ impl PropulsionSystem {
         let mut mle_total_mdot_req = 0.0;
 
         for i in 0..MR80B_ENGINE_COUNT {
-            let u_cmd = if self.engines_enabled && mle_has_fuel && self.is_mle_operational(i) {
+            let u_cmd = if self.engines_enabled && mle_has_fuel && self.is_mle_active(i) {
                 self.commanded_throttle[i]
             } else {
                 0.0
@@ -579,13 +611,17 @@ impl PropulsionSystem {
     }
 }
 
-//Controlador RCS del backshell durante entrada atmosférica con modelo de válvulas de pulso mínimo
+//Controlador RCS del backshell durante entrada atmosférica con tanques propios de hidracina (MR-107U)
+pub const BACKSHELL_RCS_INITIAL_FUEL_KG: f64 = 70.0;
+
 #[derive(Debug, Clone, Copy)]
 pub struct BackshellRcs {
     pub enabled: bool,
     pub max_torque_roll_n_m: f64,
     pub max_torque_pitch_yaw_n_m: f64,
     pub propellant_used_kg: f64,
+    pub fuel_remaining_kg: f64,
+    pub last_torque_body: Vec3Body,
 }
 
 impl BackshellRcs {
@@ -595,6 +631,8 @@ impl BackshellRcs {
             max_torque_roll_n_m: 1_260.0,
             max_torque_pitch_yaw_n_m: 2_520.0,
             propellant_used_kg: 0.0,
+            fuel_remaining_kg: BACKSHELL_RCS_INITIAL_FUEL_KG,
+            last_torque_body: Vec3Body::zero(),
         }
     }
 
@@ -604,7 +642,8 @@ impl BackshellRcs {
         roll_error_rad: f64,
         dt_s: f64,
     ) -> Vec3Body {
-        if !self.enabled || dt_s <= 0.0 {
+        if !self.enabled || dt_s <= 0.0 || self.fuel_remaining_kg <= 0.0 {
+            self.last_torque_body = Vec3Body::zero();
             return Vec3Body::zero();
         }
         let tx = (-1_800.0 * roll_error_rad - 1_400.0 * omega_body.x())
@@ -614,9 +653,81 @@ impl BackshellRcs {
         let tz = (-2_200.0 * omega_body.z())
             .clamp(-self.max_torque_pitch_yaw_n_m, self.max_torque_pitch_yaw_n_m);
 
-        let equivalent_thrust = (tx.abs() + ty.abs() + tz.abs()) / 2.1;
+        self.apply_torque_and_burn(Vec3Body::new(tx, ty, tz), dt_s)
+    }
+
+    //Aplica un comando de torque emitido por el GNC respetando límites MR-107U y consumo real (Isp=220 s)
+    pub fn step_gnc_torque(&mut self, torque_cmd_body: Vec3Body, dt_s: f64) -> Vec3Body {
+        if !self.enabled || dt_s <= 0.0 || self.fuel_remaining_kg <= 0.0 {
+            self.last_torque_body = Vec3Body::zero();
+            return Vec3Body::zero();
+        }
+        let clamped = Vec3Body::new(
+            torque_cmd_body
+                .x()
+                .clamp(-self.max_torque_roll_n_m, self.max_torque_roll_n_m),
+            torque_cmd_body
+                .y()
+                .clamp(-self.max_torque_pitch_yaw_n_m, self.max_torque_pitch_yaw_n_m),
+            torque_cmd_body
+                .z()
+                .clamp(-self.max_torque_pitch_yaw_n_m, self.max_torque_pitch_yaw_n_m),
+        );
+        self.apply_torque_and_burn(clamped, dt_s)
+    }
+
+    //Proyecta el torque aplicado en BODY sobre las 8 toberas MR-107U del backshell (4 pods x 2)
+    #[inline]
+    pub fn thruster_duties(&self) -> [f32; DRCS_THRUSTER_COUNT] {
+        let mut duties = [0.0_f32; DRCS_THRUSTER_COUNT];
+        if !self.enabled || self.fuel_remaining_kg <= 0.0 {
+            return duties;
+        }
+        let nx = (self.last_torque_body.x() / self.max_torque_roll_n_m.max(1.0)).clamp(-1.0, 1.0);
+        let ny =
+            (self.last_torque_body.y() / self.max_torque_pitch_yaw_n_m.max(1.0)).clamp(-1.0, 1.0);
+        let nz =
+            (self.last_torque_body.z() / self.max_torque_pitch_yaw_n_m.max(1.0)).clamp(-1.0, 1.0);
+        if nx.abs() < 0.012 && ny.abs() < 0.012 && nz.abs() < 0.012 {
+            return duties;
+        }
+
+        //Signos (cosA, sinA) de los 4 pods en 45°, 135°, 225°, 315° del backshell
+        const POD_SIGN: [(f64, f64); 4] = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
+        for (pod, &(cos_s, sin_s)) in POD_SIGN.iter().enumerate() {
+            let pitch_c = (ny * sin_s).max(0.0);
+            let yaw_c = (-nz * cos_s).max(0.0);
+            let att_c = (pitch_c + yaw_c) * 0.85;
+
+            //sub=0 (s=-1) genera +Tx (alabeo positivo); sub=1 (s=+1) genera -Tx (alabeo negativo)
+            let d0 = (nx.max(0.0) + att_c).clamp(0.0, 1.0);
+            let d1 = ((-nx).max(0.0) + att_c).clamp(0.0, 1.0);
+            duties[pod * 2] = if d0 >= 0.015 { d0 as f32 } else { 0.0 };
+            duties[pod * 2 + 1] = if d1 >= 0.015 { d1 as f32 } else { 0.0 };
+        }
+        duties
+    }
+
+    #[inline]
+    fn apply_torque_and_burn(&mut self, torque_body: Vec3Body, dt_s: f64) -> Vec3Body {
+        let equivalent_thrust =
+            (torque_body.x().abs() + torque_body.y().abs() + torque_body.z().abs()) / 2.1;
+        if equivalent_thrust <= 1e-6 {
+            self.last_torque_body = Vec3Body::zero();
+            return Vec3Body::zero();
+        }
         let m_dot = equivalent_thrust / (RCS_ISP_S * EARTH_G0_M_S2);
-        self.propellant_used_kg += m_dot * dt_s;
-        Vec3Body::new(tx, ty, tz)
+        let dm_req = m_dot * dt_s;
+        let frac = if dm_req > self.fuel_remaining_kg {
+            (self.fuel_remaining_kg / dm_req.max(1e-12)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let actual_dm = (dm_req * frac).min(self.fuel_remaining_kg);
+        self.fuel_remaining_kg = (self.fuel_remaining_kg - actual_dm).max(0.0);
+        self.propellant_used_kg += actual_dm;
+        let applied = torque_body.scale(frac);
+        self.last_torque_body = applied;
+        applied
     }
 }

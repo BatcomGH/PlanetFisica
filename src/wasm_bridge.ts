@@ -55,7 +55,9 @@ export const IN_TIME_SCALE = 2;
 export const IN_AUTO_SEQUENCE = 3;
 
 export const THROTTLE_BUFFER_LEN = 8;
+export const RCS_BUFFER_LEN = 8;
 export const PSI_BUFFER_LEN = 16;
+export const GNC_BUFFER_LEN = 16;
 
 export const PSI_IMPACT_REL_X = 0;
 export const PSI_IMPACT_REL_Y = 1;
@@ -67,11 +69,33 @@ export const PSI_WIND_X_M_S = 6;
 export const PSI_WIND_Z_M_S = 7;
 export const PSI_ACTIVE_HITS = 8;
 
-export const EDL_PHASE_ENTRY = 0;
-export const EDL_PHASE_PARACHUTE = 1;
-export const EDL_PHASE_HEATSHIELD_SEP = 2;
-export const EDL_PHASE_SKYCRANE = 3;
-export const EDL_PHASE_TOUCHDOWN = 4;
+export const GNC_STATE_ID = 0;
+export const GNC_RANGE_TO_TARGET_M = 1;
+export const GNC_CROSS_RANGE_M = 2;
+export const GNC_CMD_BANK_DEG = 3;
+export const GNC_EST_ALT_AGL_M = 4;
+export const GNC_EST_MACH = 5;
+export const GNC_EST_Q_PA = 6;
+export const GNC_TDS_LOCKED = 7;
+export const GNC_TRN_LOCKED = 8;
+export const GNC_TARGET_X_M = 9;
+export const GNC_TARGET_Z_M = 10;
+export const GNC_RCS_FUEL_USED_KG = 11;
+export const GNC_MLE_ACTIVE_COUNT = 12;
+export const GNC_REVERSAL_COUNT = 13;
+export const GNC_BRIDLES_ACTIVE = 14;
+
+export const EDL_PHASE_EXOATM_PREP = 0;
+export const EDL_PHASE_ENTRY = 1;
+export const EDL_PHASE_SUFR = 2;
+export const EDL_PHASE_PARACHUTE = 3;
+export const EDL_PHASE_HEATSHIELD_SEP = 4;
+export const EDL_PHASE_RADAR_TRN = 5;
+export const EDL_PHASE_BACKSHELL_SEP_BAM = 6;
+export const EDL_PHASE_POWERED_APPROACH = 7;
+export const EDL_PHASE_CONST_VEL_DECEL = 8;
+export const EDL_PHASE_SKYCRANE = 9;
+export const EDL_PHASE_TOUCHDOWN = 10;
 
 let wasmInitPromise: Promise<InitOutput> | null = null;
 let wasmExportsCache: InitOutput | null = null;
@@ -105,8 +129,12 @@ export class WasmAeroBridge {
   private readonly inputLen: number;
   private readonly throttlePtr: number;
   private readonly throttleLen: number;
+  private readonly rcsPtr: number;
+  private readonly rcsLen: number;
   private readonly psiPtr: number;
   private readonly psiLen: number;
+  private readonly gncPtr: number;
+  private readonly gncLen: number;
 
   private lastBuffer: ArrayBufferLike | null = null;
   private transformsView: Float32Array = new Float32Array(0);
@@ -114,7 +142,9 @@ export class WasmAeroBridge {
   private thermalView: Float32Array = new Float32Array(0);
   private inputsView: Float32Array = new Float32Array(0);
   private throttleView: Float32Array = new Float32Array(0);
+  private rcsView: Float32Array = new Float32Array(0);
   private psiView: Float32Array = new Float32Array(0);
+  private gncView: Float32Array = new Float32Array(0);
   private disposed = false;
 
   private constructor(exports: InitOutput) {
@@ -131,8 +161,12 @@ export class WasmAeroBridge {
     this.inputLen = this.engine.input_buffer_len();
     this.throttlePtr = this.engine.commanded_throttle_buffer_ptr();
     this.throttleLen = this.engine.commanded_throttle_buffer_len();
+    this.rcsPtr = this.engine.rcs_buffer_ptr();
+    this.rcsLen = this.engine.rcs_buffer_len();
     this.psiPtr = this.engine.psi_buffer_ptr();
     this.psiLen = this.engine.psi_buffer_len();
+    this.gncPtr = this.engine.gnc_buffer_ptr();
+    this.gncLen = this.engine.gnc_buffer_len();
 
     this.refreshViewsIfNeeded();
   }
@@ -154,7 +188,9 @@ export class WasmAeroBridge {
     this.thermalView = new Float32Array(buf, this.thermalPtr, this.thermalLen);
     this.inputsView = new Float32Array(buf, this.inputPtr, this.inputLen);
     this.throttleView = new Float32Array(buf, this.throttlePtr, this.throttleLen);
+    this.rcsView = new Float32Array(buf, this.rcsPtr, this.rcsLen);
     this.psiView = new Float32Array(buf, this.psiPtr, this.psiLen);
+    this.gncView = new Float32Array(buf, this.gncPtr, this.gncLen);
   }
 
   public get transforms(): Float32Array {
@@ -182,9 +218,19 @@ export class WasmAeroBridge {
     return this.throttleView;
   }
 
+  public get rcsThrusters(): Float32Array {
+    this.refreshViewsIfNeeded();
+    return this.rcsView;
+  }
+
   public get psiField(): Float32Array {
     this.refreshViewsIfNeeded();
     return this.psiView;
+  }
+
+  public get gncState(): Float32Array {
+    this.refreshViewsIfNeeded();
+    return this.gncView;
   }
 
   public setTimeScale(scale: number): void {

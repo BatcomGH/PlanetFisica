@@ -3,6 +3,7 @@
 pub mod aero;
 pub mod atmosphere;
 pub mod config;
+pub mod gnc;
 pub mod mass;
 pub mod math;
 pub mod physics;
@@ -10,15 +11,14 @@ pub mod propulsion;
 pub mod terrain;
 pub mod thermal;
 
-use nalgebra::{Matrix3, Rotation3, UnitQuaternion};
 use wasm_bindgen::prelude::*;
 
 use crate::aero::mesh_soa::AeroMeshSoa;
-use crate::config::{JEZERO_LANDING_MOLA_ELEV_M, JEZERO_LANDING_RADIUS_M};
+use crate::gnc::EdlState;
 use crate::math::frames::{QuatBodyToLocal, Vec3Body, Vec3Local};
 use crate::physics::floating_origin::FloatingOrigin;
 use crate::physics::MarsEdlSimulation;
-use crate::propulsion::MR80B_ENGINE_COUNT;
+use crate::propulsion::{DRCS_THRUSTER_COUNT, MR80B_ENGINE_COUNT};
 use crate::terrain::MarsTerrainDem;
 use crate::thermal::ThermalStepOutput;
 
@@ -42,7 +42,26 @@ pub const MAX_THERMAL_PANELS: usize = 320;
 pub const THERMAL_BUFFER_LEN: usize = MAX_THERMAL_PANELS * 2;
 pub const INPUT_BUFFER_LEN: usize = 16;
 pub const THROTTLE_BUFFER_LEN: usize = MR80B_ENGINE_COUNT;
+pub const RCS_BUFFER_LEN: usize = DRCS_THRUSTER_COUNT;
 pub const PSI_BUFFER_LEN: usize = 16;
+pub const GNC_BUFFER_LEN: usize = 16;
+
+//Índices fijos del buffer de estado GNC (16 f32 = 64 bytes) compartido con TypeScript
+pub const GNC_STATE_ID: usize = 0;
+pub const GNC_RANGE_TO_TARGET_M: usize = 1;
+pub const GNC_CROSS_RANGE_M: usize = 2;
+pub const GNC_CMD_BANK_DEG: usize = 3;
+pub const GNC_EST_ALT_AGL_M: usize = 4;
+pub const GNC_EST_MACH: usize = 5;
+pub const GNC_EST_Q_PA: usize = 6;
+pub const GNC_TDS_LOCKED: usize = 7;
+pub const GNC_TRN_LOCKED: usize = 8;
+pub const GNC_TARGET_X_M: usize = 9;
+pub const GNC_TARGET_Z_M: usize = 10;
+pub const GNC_RCS_FUEL_USED_KG: usize = 11;
+pub const GNC_MLE_ACTIVE_COUNT: usize = 12;
+pub const GNC_REVERSAL_COUNT: usize = 13;
+pub const GNC_BRIDLES_ACTIVE: usize = 14;
 
 //Índices fijos del buffer radial PSI (16 f32 = 64 bytes) compartido con dust_particles.ts
 pub const PSI_IMPACT_REL_X: usize = 0;
@@ -95,12 +114,18 @@ pub const IN_MANUAL_BANK_FLAG: usize = 1;
 pub const IN_TIME_SCALE: usize = 2;
 pub const IN_AUTO_SEQUENCE: usize = 3;
 
-//Fases EDL reportadas en TEL_EDL_PHASE
-pub const EDL_PHASE_ENTRY: f32 = 0.0;
-pub const EDL_PHASE_PARACHUTE: f32 = 1.0;
-pub const EDL_PHASE_HEATSHIELD_SEP: f32 = 2.0;
-pub const EDL_PHASE_SKYCRANE: f32 = 3.0;
-pub const EDL_PHASE_TOUCHDOWN: f32 = 4.0;
+//Los 11 estados físicos de la máquina de estados Mars 2020 reportados en TEL_EDL_PHASE
+pub const EDL_PHASE_EXOATM_PREP: f32 = 0.0;
+pub const EDL_PHASE_ENTRY: f32 = 1.0;
+pub const EDL_PHASE_SUFR: f32 = 2.0;
+pub const EDL_PHASE_PARACHUTE: f32 = 3.0;
+pub const EDL_PHASE_HEATSHIELD_SEP: f32 = 4.0;
+pub const EDL_PHASE_RADAR_TRN: f32 = 5.0;
+pub const EDL_PHASE_BACKSHELL_SEP_BAM: f32 = 6.0;
+pub const EDL_PHASE_POWERED_APPROACH: f32 = 7.0;
+pub const EDL_PHASE_CONST_VEL_DECEL: f32 = 8.0;
+pub const EDL_PHASE_SKYCRANE: f32 = 9.0;
+pub const EDL_PHASE_TOUCHDOWN: f32 = 10.0;
 
 #[repr(C, align(64))]
 struct AlignedBuffer<const N: usize>([f32; N]);
@@ -110,47 +135,6 @@ impl<const N: usize> AlignedBuffer<N> {
     const fn zeroed() -> Self {
         Self([0.0; N])
     }
-}
-
-//Construye la orientación inicial de reingreso Mars 2020 a ángulo de ataque de trimado y bank dado
-fn build_trimmed_entry_orientation(
-    pos_local: Vec3Local,
-    vel_local: Vec3Local,
-    alpha_trim_deg: f64,
-    bank_deg: f64,
-) -> QuatBodyToLocal {
-    let v_hat = vel_local
-        .try_normalize()
-        .unwrap_or(Vec3Local::new(1.0, 0.0, 0.0));
-    let r_up = Vec3Local::new(
-        pos_local.x(),
-        pos_local.y() + JEZERO_LANDING_RADIUS_M,
-        pos_local.z(),
-    )
-    .try_normalize()
-    .unwrap_or(Vec3Local::new(0.0, 1.0, 0.0));
-
-    let l0 = (r_up - v_hat.scale(r_up.dot(v_hat)))
-        .try_normalize()
-        .unwrap_or(Vec3Local::new(0.0, 1.0, 0.0));
-    let s0 = v_hat.cross(l0);
-
-    let bank_rad = bank_deg.to_radians();
-    let (sb, cb) = bank_rad.sin_cos();
-    let l_world = l0.scale(cb) + s0.scale(sb);
-    let y_world = v_hat.cross(l_world);
-
-    let alpha_rad = alpha_trim_deg.to_radians();
-    let (sa, ca) = alpha_rad.sin_cos();
-    let v_body = Vec3Body::new(ca, 0.0, sa);
-    let y_body = Vec3Body::new(0.0, 1.0, 0.0);
-    let l_body = Vec3Body::new(sa, 0.0, -ca);
-
-    let m_world = Matrix3::from_columns(&[v_hat.0, y_world.0, l_world.0]);
-    let m_body = Matrix3::from_columns(&[v_body.0, y_body.0, l_body.0]);
-    let rot_mat = m_world * m_body.transpose();
-    let rot3 = Rotation3::from_matrix_unchecked(rot_mat);
-    QuatBodyToLocal(UnitQuaternion::from_rotation_matrix(&rot3))
 }
 
 //Instancia principal del motor EDL con buffers alineados a 64 bytes expuestos por puntero a JS
@@ -166,7 +150,9 @@ pub struct AeroEngine {
     thermal: AlignedBuffer<THERMAL_BUFFER_LEN>,
     inputs: AlignedBuffer<INPUT_BUFFER_LEN>,
     commanded_throttle: AlignedBuffer<THROTTLE_BUFFER_LEN>,
+    rcs_thrusters: AlignedBuffer<RCS_BUFFER_LEN>,
     psi_field: AlignedBuffer<PSI_BUFFER_LEN>,
+    gnc_state: AlignedBuffer<GNC_BUFFER_LEN>,
 }
 
 #[wasm_bindgen]
@@ -178,13 +164,15 @@ impl AeroEngine {
             floating_origin: FloatingOrigin::with_default_threshold(Vec3Local::zero()),
             sim_time_s: 0.0,
             active_bodies: 0,
-            edl_phase: EDL_PHASE_ENTRY,
+            edl_phase: EDL_PHASE_EXOATM_PREP,
             transforms: AlignedBuffer::zeroed(),
             telemetry: AlignedBuffer::zeroed(),
             thermal: AlignedBuffer::zeroed(),
             inputs: AlignedBuffer::zeroed(),
             commanded_throttle: AlignedBuffer::zeroed(),
+            rcs_thrusters: AlignedBuffer::zeroed(),
             psi_field: AlignedBuffer::zeroed(),
+            gnc_state: AlignedBuffer::zeroed(),
         };
         //Inicializa cuaterniones identidad y parámetros por defecto del buffer de entrada
         for i in 0..MAX_BODIES {
@@ -235,12 +223,28 @@ impl AeroEngine {
         THROTTLE_BUFFER_LEN
     }
 
+    pub fn rcs_buffer_ptr(&self) -> *const f32 {
+        self.rcs_thrusters.0.as_ptr()
+    }
+
+    pub fn rcs_buffer_len(&self) -> usize {
+        RCS_BUFFER_LEN
+    }
+
     pub fn psi_buffer_ptr(&self) -> *const f32 {
         self.psi_field.0.as_ptr()
     }
 
     pub fn psi_buffer_len(&self) -> usize {
         PSI_BUFFER_LEN
+    }
+
+    pub fn gnc_buffer_ptr(&self) -> *const f32 {
+        self.gnc_state.0.as_ptr()
+    }
+
+    pub fn gnc_buffer_len(&self) -> usize {
+        GNC_BUFFER_LEN
     }
 
     pub fn origin_x_f64(&self) -> f64 {
@@ -281,30 +285,21 @@ impl AeroEngine {
         self.sim_time_s
     }
 
-    //Inicializa el escenario completo Mars 2020 desde la interfaz de entrada (128.22 km MOLA, 5,333.6 m/s)
+    //Inicializa la misión autónoma completa Mars 2020 desde Entry Interface (r_EI=3,522,200 m, ~630 km)
     pub fn reset_mars2020_entry(&mut self, seed: u32) {
         let mut sim = MarsEdlSimulation::new(seed as u64);
-        let dem = MarsTerrainDem::flat_regolith(4_000.0, 48);
+        //Parche HeightField de alta resolución (10 m/celda) que se recentra dinámicamente + colisión global
+        let dem = MarsTerrainDem::jezero_default();
         sim.attach_terrain(dem);
 
-        let h_mola_init = 128_220.0;
-        let y_init = h_mola_init - JEZERO_LANDING_MOLA_ELEV_M;
-        let pos_init = Vec3Local::new(0.0, y_init, 0.0);
-
-        let speed_init = 5_333.6;
-        let gamma_rad = (-16.18_f64).to_radians();
-        let vel_init = Vec3Local::new(speed_init * gamma_rad.cos(), speed_init * gamma_rad.sin(), 0.0);
-
-        let bank_deg = 108.0;
-        let init_rot = build_trimmed_entry_orientation(pos_init, vel_init, -16.0, bank_deg);
-        sim.spawn_mars2020_entry_capsule(pos_init, vel_init, init_rot, true);
-        sim.target_bank_angle_rad = Some(bank_deg.to_radians());
+        sim.spawn_mars2020_autonomous_edl(seed as u64, [1_200.0, -650.0], 1.0);
+        let pos_init = sim.tracked_world_pos();
         sim.floating_origin.reset(pos_init);
 
         self.sim = Some(sim);
         self.floating_origin.reset(pos_init);
         self.sim_time_s = 0.0;
-        self.edl_phase = EDL_PHASE_ENTRY;
+        self.edl_phase = EdlState::ExoatmPrep.as_f32();
         self.clear_thermal_buffer();
         self.sync_simulation_to_buffers();
     }
@@ -370,7 +365,7 @@ impl AeroEngine {
     //Avanza el motor físico (sin asignaciones en estado estacionario) y actualiza buffers Zero-Copy
     pub fn step(&mut self, dt_seconds: f64) {
         let clamped_dt = dt_seconds.clamp(0.0, 0.1);
-        let time_scale = (self.inputs.0[IN_TIME_SCALE] as f64).clamp(0.0, 20.0);
+        let time_scale = (self.inputs.0[IN_TIME_SCALE] as f64).clamp(0.0, 30.0);
         let effective_dt = clamped_dt * if time_scale > 0.0 { time_scale } else { 1.0 };
 
         if self.sim.is_none() {
@@ -384,10 +379,11 @@ impl AeroEngine {
         let manual_bank = self.inputs.0[IN_MANUAL_BANK_FLAG] > 0.5;
         let bank_cmd = self.inputs.0[IN_BANK_ANGLE_RAD] as f64;
         let auto_seq = self.inputs.0[IN_AUTO_SEQUENCE] > 0.5;
-        let mut auto_switch_skycrane = false;
 
         if let Some(sim) = self.sim.as_mut() {
-            if manual_bank {
+            if let Some(gnc) = sim.gnc.as_mut() {
+                gnc.manual_bank_override_rad = manual_bank.then_some(bank_cmd);
+            } else if manual_bank {
                 sim.target_bank_angle_rad = Some(bank_cmd);
             } else if auto_seq && sim.primary_index.is_some() && !sim.parachute.is_deployed() {
                 if sim.summary.speed_m_s > 0.0 && sim.summary.speed_m_s < 2_800.0 {
@@ -405,42 +401,11 @@ impl AeroEngine {
 
             self.sim_time_s = sim.summary.sim_time_s;
 
-            //Secuencia EDL automática guiada por envolvente física real (sin disparadores por reloj)
-            if auto_seq {
-                if sim.primary_index.is_some() {
-                    if !sim.parachute.is_deployed()
-                        && sim.summary.altitude_agl_m < 14_500.0
-                        && sim.summary.mach > 0.1
-                        && sim.summary.mach < 2.15
-                        && sim.summary.dynamic_pressure_pa < 820.0
-                    {
-                        if sim.deploy_parachute().is_some() {
-                            self.edl_phase = EDL_PHASE_PARACHUTE;
-                        }
-                    } else if sim.parachute.is_deployed()
-                        && !sim.parachute.is_inflating()
-                        && sim.heatshield_index.is_none()
-                        && sim.summary.mach < 0.8
-                        && sim.summary.dynamic_pressure_pa < 150.0
-                    {
-                        if sim.eject_heatshield().is_some() {
-                            self.edl_phase = EDL_PHASE_HEATSHIELD_SEP;
-                        }
-                    } else if sim.heatshield_index.is_some() && sim.summary.altitude_agl_m < 2_100.0
-                    {
-                        auto_switch_skycrane = true;
-                    }
-                } else if sim.flyaway_active {
-                    self.edl_phase = EDL_PHASE_TOUCHDOWN;
-                }
+            if let Some(gnc) = sim.gnc.as_ref() {
+                self.edl_phase = gnc.state.as_f32();
             } else if sim.flyaway_active {
                 self.edl_phase = EDL_PHASE_TOUCHDOWN;
             }
-        }
-
-        if auto_switch_skycrane {
-            self.trigger_skycrane_phase();
-            return;
         }
 
         self.sync_simulation_to_buffers();
@@ -542,6 +507,20 @@ impl AeroEngine {
             Self::write_slot_from_origin(&mut self.transforms.0, origin, BODY_SLOT_SKYCRANE, pos, rot);
             mask |= 1 << BODY_SLOT_SKYCRANE;
             count += 1;
+
+            //Mientras el Rover permanece estibado bajo el Skycrane (BAM / Powered Approach), exporta su pose acoplada
+            if sim.skycrane_stowed_rover && sim.rover.is_none() {
+                let stowed_pos = pos + rot.body_to_local(Vec3Body::new(0.0, -0.95, 0.0));
+                Self::write_slot_from_origin(
+                    &mut self.transforms.0,
+                    origin,
+                    BODY_SLOT_ROVER,
+                    stowed_pos,
+                    rot,
+                );
+                mask |= 1 << BODY_SLOT_ROVER;
+                count += 1;
+            }
         }
 
         if let Some(rover) = &sim.rover {
@@ -587,6 +566,12 @@ impl AeroEngine {
             self.commanded_throttle.0.fill(0.0);
         }
 
+        if !sim.backshell_separated {
+            self.rcs_thrusters.0 = sim.rcs.thruster_duties();
+        } else {
+            self.rcs_thrusters.0.fill(0.0);
+        }
+
         //Exporta campo radial PSI y viento vivo en Zero-Copy para dust_particles.ts
         let psi = &sim.psi_state;
         let psi_rel = origin.to_relative_f32(psi.centroid_impact_local);
@@ -600,6 +585,32 @@ impl AeroEngine {
         p[PSI_WIND_X_M_S] = sim.summary.wind_x_m_s as f32;
         p[PSI_WIND_Z_M_S] = sim.summary.wind_z_m_s as f32;
         p[PSI_ACTIVE_HITS] = psi.active_hit_count as f32;
+
+        //Exporta telemetría de la computadora de vuelo autónoma GNC en Zero-Copy
+        let bridles_on = sim.bridles.as_ref().is_some_and(|b| b.is_active());
+        let g = &mut self.gnc_state.0;
+        if let Some(gnc) = &sim.gnc {
+            let gt = &gnc.telemetry;
+            g[GNC_STATE_ID] = gt.state.as_f32();
+            g[GNC_RANGE_TO_TARGET_M] = gt.range_to_target_m as f32;
+            g[GNC_CROSS_RANGE_M] = gt.cross_range_m as f32;
+            g[GNC_CMD_BANK_DEG] = gt.commanded_bank_deg as f32;
+            g[GNC_EST_ALT_AGL_M] = gt.est_alt_agl_m as f32;
+            g[GNC_EST_MACH] = gt.est_mach as f32;
+            g[GNC_EST_Q_PA] = gt.est_q_pa as f32;
+            g[GNC_TDS_LOCKED] = if gt.tds_locked { 1.0 } else { 0.0 };
+            g[GNC_TRN_LOCKED] = if gt.trn_locked { 1.0 } else { 0.0 };
+            g[GNC_TARGET_X_M] = gt.selected_target_x_m as f32;
+            g[GNC_TARGET_Z_M] = gt.selected_target_z_m as f32;
+            g[GNC_RCS_FUEL_USED_KG] = sim.rcs.propellant_used_kg as f32;
+            g[GNC_MLE_ACTIVE_COUNT] = gt.mle_active_count as f32;
+            g[GNC_REVERSAL_COUNT] = gt.reversal_count as f32;
+            g[GNC_BRIDLES_ACTIVE] = if bridles_on { 1.0 } else { 0.0 };
+        } else {
+            g.fill(0.0);
+            g[GNC_STATE_ID] = self.edl_phase;
+            g[GNC_BRIDLES_ACTIVE] = if bridles_on { 1.0 } else { 0.0 };
+        }
 
         self.active_bodies = count;
 
@@ -724,6 +735,7 @@ mod tests {
         assert_eq!((engine.input_buffer_ptr() as usize) % 64, 0);
         assert_eq!((engine.commanded_throttle_buffer_ptr() as usize) % 64, 0);
         assert_eq!((engine.psi_buffer_ptr() as usize) % 64, 0);
+        assert_eq!((engine.gnc_buffer_ptr() as usize) % 64, 0);
 
         engine
             .floating_origin_mut()

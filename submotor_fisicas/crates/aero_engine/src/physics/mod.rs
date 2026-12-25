@@ -17,6 +17,11 @@ use crate::config::{
     MARS2020_CG_RADIAL_TRIM_M, MARS2020_DIAMETER_M, MARS2020_ENTRY_MASS_KG, MARS_MU,
     MARS_RADIUS_MEAN_M,
 };
+use crate::gnc::navigation::{capsule_to_skycrane_body_quat, SensorSynthesizer};
+use crate::gnc::{
+    compute_mars2020_ei_initial_state, CommandBus, FswRom, Mars2020Gnc,
+    MARS2020_EI_FPA_DEG, MARS2020_EI_GROUND_RANGE_M, MARS2020_EI_INITIAL_SPIN_RAD_S,
+};
 use crate::mass::ejection::EjectionPool;
 use crate::mass::jet_damping::{JetDampingTracker, NozzleMassFlow};
 use crate::mass::sloshing::AbramsonSloshing;
@@ -32,11 +37,12 @@ use crate::propulsion::blowdown::PROPELLANT_TANK_COUNT;
 use crate::propulsion::cables::SkycraneBridleSystem;
 use crate::propulsion::psi::{evaluate_psi_raycasts, PsiFieldState};
 use crate::propulsion::{
-    BackshellRcs, SkycranePropulsion, HEATSHIELD_MASS_KG, HEATSHIELD_SEPARATION_IMPULSE_N_S,
-    MR80B_ENGINE_COUNT, SKYCRANE_DRY_MASS_KG, SKYCRANE_INITIAL_PROPELLANT_KG,
+    BackshellRcs, SkycranePropulsion, BACKSHELL_MASS_KG, HEATSHIELD_MASS_KG,
+    HEATSHIELD_SEPARATION_IMPULSE_N_S, MR80B_ENGINE_COUNT, SKYCRANE_DRY_MASS_KG,
+    SKYCRANE_INITIAL_PROPELLANT_KG,
 };
 use crate::terrain::terramechanics::RockerBogieRover;
-use crate::terrain::MarsTerrainDem;
+use crate::terrain::{sample_global_mars_surface_radius, MarsTerrainDem, TerrainProfile};
 use crate::thermal::{ThermalSolver, ThermalStepOutput};
 
 //Grupos de colisión para evitar solapamiento instantáneo al separar etapas permitiendo contacto con terreno
@@ -67,11 +73,13 @@ pub const SKYCRANE_SLOT_STRUCTURE: usize = 0;
 pub const SKYCRANE_SLOT_TANK_1: usize = 1;
 pub const SKYCRANE_SLOT_TANK_2: usize = 2;
 pub const SKYCRANE_SLOT_TANK_3: usize = 3;
+pub const SKYCRANE_SLOT_ROVER_STOWED: usize = 4;
 pub const SKYCRANE_TANK_SLOTS: [usize; PROPELLANT_TANK_COUNT] = [
     SKYCRANE_SLOT_TANK_1,
     SKYCRANE_SLOT_TANK_2,
     SKYCRANE_SLOT_TANK_3,
 ];
+pub const ROVER_STOWED_MASS_KG: f64 = 1_025.0;
 
 const MAX_AERO_BODIES_STACK: usize = 8;
 
@@ -231,7 +239,14 @@ pub struct MarsEdlSimulation {
     touchdown_confirm_timer_s: f64,
     pub bridles: Option<SkycraneBridleSystem>,
     pub rover: Option<RockerBogieRover>,
+    pub skycrane_stowed_rover: bool,
+    pub backshell_separated: bool,
     pub flyaway_active: bool,
+    pub gnc: Option<Mars2020Gnc>,
+    pub sensor_synth: Option<SensorSynthesizer>,
+    last_primary_non_grav_accel_body: Vec3Body,
+    last_sc_non_grav_accel_body: Vec3Body,
+    last_gnc_cmd: CommandBus,
     pub floating_origin: FloatingOrigin,
     pub summary: EdlTelemetrySummary,
     pub atmosphere_density_scale: f64,
@@ -278,7 +293,14 @@ impl MarsEdlSimulation {
             touchdown_confirm_timer_s: 0.0,
             bridles: None,
             rover: None,
+            skycrane_stowed_rover: false,
+            backshell_separated: false,
             flyaway_active: false,
+            gnc: None,
+            sensor_synth: None,
+            last_primary_non_grav_accel_body: Vec3Body::zero(),
+            last_sc_non_grav_accel_body: Vec3Body::zero(),
+            last_gnc_cmd: CommandBus::idle(),
             floating_origin: FloatingOrigin::with_default_threshold(Vec3Local::zero()),
             summary: EdlTelemetrySummary::default(),
             atmosphere_density_scale: 1.0,
@@ -835,6 +857,382 @@ impl MarsEdlSimulation {
         self.flyaway_active = false;
     }
 
+    //Calcula altitud AGL exacta sobre la superficie real (parche DEM, corredor Jezero y globo 1:1)
+    #[inline]
+    pub fn spherical_altitude_agl(&self, pos_local: Vec3Local) -> f64 {
+        if let Some(dem) = &self.terrain {
+            match dem.profile {
+                TerrainProfile::Flat { .. } | TerrainProfile::PlanarSlope { .. } => {
+                    if dem.is_inside_patch(pos_local.x(), pos_local.z()) {
+                        return pos_local.y() - dem.sample_height(pos_local.x(), pos_local.z());
+                    }
+                }
+                TerrainProfile::JezeroLandingZone => {
+                    if pos_local.x().hypot(pos_local.z()) < 64_500.0
+                        && pos_local.y() > -JEZERO_LANDING_RADIUS_M * 0.5
+                    {
+                        return pos_local.y() - dem.sample_height(pos_local.x(), pos_local.z());
+                    }
+                    let r_vec = Vec3Local::new(
+                        pos_local.x(),
+                        pos_local.y() + JEZERO_LANDING_RADIUS_M,
+                        pos_local.z(),
+                    );
+                    return r_vec.norm() - sample_global_mars_surface_radius(pos_local);
+                }
+            }
+        }
+        let r_vec = Vec3Local::new(
+            pos_local.x(),
+            pos_local.y() + JEZERO_LANDING_RADIUS_M,
+            pos_local.z(),
+        );
+        r_vec.norm() - JEZERO_LANDING_RADIUS_M
+    }
+
+    //Recoloca dinámicamente el colisionador HeightField de alta resolución bajo el vehículo en Jezero/Marte
+    fn recenter_terrain_patch_if_needed(&mut self) {
+        let Some(col_h) = self.terrain_collider else {
+            return;
+        };
+        let is_jezero = self
+            .terrain
+            .as_ref()
+            .is_some_and(|d| matches!(d.profile, TerrainProfile::JezeroLandingZone));
+        if !is_jezero {
+            return;
+        }
+        let tracked = self.tracked_world_pos();
+        //Recoloca cuando el vehículo baja de 14 km AGL y se desplaza > 30% del semiancho del parche
+        let agl = self.spherical_altitude_agl(tracked);
+        if agl > 14_000.0 || tracked.x().hypot(tracked.z()) > 63_000.0 {
+            return;
+        }
+        let Some(dem) = self.terrain.as_mut() else {
+            return;
+        };
+        let threshold_x = dem.extent_x_m * 0.30;
+        let threshold_z = dem.extent_z_m * 0.30;
+        if (tracked.x() - dem.center_x_m).abs() <= threshold_x
+            && (tracked.z() - dem.center_z_m).abs() <= threshold_z
+        {
+            return;
+        }
+        //Cuantiza el centro a pasos de 64 m para mantener continuidad geométrica y determinismo
+        dem.center_x_m = (tracked.x() / 64.0).round() * 64.0;
+        dem.center_z_m = (tracked.z() / 64.0).round() * 64.0;
+        let new_shape = dem.build_heightfield_shape();
+        let new_cx = dem.center_x_m;
+        let new_cz = dem.center_z_m;
+        if let Some(col) = self.world.colliders.get_mut(col_h) {
+            col.set_shape(new_shape);
+            col.set_translation(Vector::new(new_cx, 0.0, new_cz));
+        }
+    }
+
+    //Inicializa el escenario completo Mars 2020 autónomo desde Entry Interface (r_EI=3,522,200 m, ~630 km OSO)
+    pub fn spawn_mars2020_autonomous_edl(
+        &mut self,
+        seed: u64,
+        initial_nav_pos_err_m: [f64; 2],
+        noise_scale: f64,
+    ) -> usize {
+        let (pos_ei, vel_ei, rot_ei) =
+            compute_mars2020_ei_initial_state(MARS2020_EI_GROUND_RANGE_M, MARS2020_EI_FPA_DEG);
+        let p_idx = self.spawn_mars2020_ballast_capsule(pos_ei, vel_ei, rot_ei, true);
+
+        //Giro residual inicial de crucero (2 rpm alrededor de +X_body) para de-spin en EXOATM_PREP
+        let h = self.aero_bodies[p_idx].handle;
+        let spin_world = rot_ei.body_to_local(Vec3Body::new(MARS2020_EI_INITIAL_SPIN_RAD_S, 0.0, 0.0));
+        self.world.bodies[h].set_angvel(spin_world.to_glam(), true);
+
+        //Estado inicial del filtro de navegación (admite error horizontal inicial simulado de ~1-2 km)
+        let init_est_pos = Vec3Local::new(
+            pos_ei.x() + initial_nav_pos_err_m[0],
+            pos_ei.y(),
+            pos_ei.z() + initial_nav_pos_err_m[1],
+        );
+        let rom = FswRom::mars2020_with_dem(self.terrain.as_ref());
+        self.gnc = Some(Mars2020Gnc::new_at_ei(init_est_pos, vel_ei, rot_ei, rom));
+        self.sensor_synth = Some(SensorSynthesizer::new(seed, noise_scale));
+        self.backshell_separated = false;
+        self.skycrane_stowed_rover = false;
+        self.last_primary_non_grav_accel_body = Vec3Body::zero();
+        self.last_sc_non_grav_accel_body = Vec3Body::zero();
+        self.last_gnc_cmd = CommandBus::idle();
+        p_idx
+    }
+
+    //Separa físicamente el conjunto Skycrane + Rover estibado (2,495 kg) del backshell (349 kg) bajo paracaídas
+    pub fn separate_backshell_to_pdv(&mut self) -> Option<RigidBodyHandle> {
+        let p_idx = self.primary_index?;
+        if self.backshell_separated || self.skycrane_handle.is_some() {
+            return self.skycrane_handle;
+        }
+
+        let craft_h = self.aero_bodies[p_idx].handle;
+        let craft_pos = Vec3Local::from_glam(self.world.bodies[craft_h].translation());
+        let craft_vel = Vec3Local::from_glam(self.world.bodies[craft_h].linvel());
+        let craft_angvel = Vec3Local::from_glam(self.world.bodies[craft_h].angvel());
+        let craft_rot = QuatBodyToLocal::from_glam(*self.world.bodies[craft_h].rotation());
+
+        //Alineación mecánica fija: +Y_skycrane apunta hacia -X_cápsula (arriba hacia el backshell)
+        let q_mount = capsule_to_skycrane_body_quat();
+        let sc_rot = QuatBodyToLocal(craft_rot.0 * q_mount.0);
+
+        //Reduce el cuerpo primario a la masa seca del backshell (349 kg) permaneciendo bajo el paracaídas
+        let p_entry = &mut self.aero_bodies[p_idx];
+        p_entry.mass_manager.set_component(
+            CAPSULE_SLOT_STRUCTURE,
+            SubMass::with_diagonal_inertia(
+                BACKSHELL_MASS_KG,
+                Vec3Body::new(-1.85, 0.0, 0.0),
+                420.0,
+                310.0,
+                310.0,
+            ),
+            true,
+        );
+        p_entry.mass_manager.set_active(CAPSULE_SLOT_HEATSHIELD, false);
+        p_entry.mass_manager.recompute();
+        let bs_prin = p_entry.mass_manager.composite().principal_inertia;
+        p_entry.base_mass_kg = p_entry.mass_manager.total_mass_kg();
+        p_entry.base_principal_inertia = Vector::new(bs_prin.x, bs_prin.y, bs_prin.z);
+        p_entry
+            .jet_damping
+            .notify_discrete_event(p_entry.mass_manager.inertia_total());
+        p_entry
+            .mass_manager
+            .sync_to_rapier(&mut self.world.bodies[craft_h], &self.world.colliders, true);
+
+        //Instancia el PDV (Skycrane + 3 tanques 400 kg + Rover estibado 1,025 kg = 2,495 kg) sin teletransporte
+        let mut prop = SkycranePropulsion::mars2020_with_propellant(SKYCRANE_INITIAL_PROPELLANT_KG);
+        prop.set_engines_enabled(false);
+
+        let mut sc_mass_mgr = MassPropertiesManager::new();
+        sc_mass_mgr.set_component(
+            SKYCRANE_SLOT_STRUCTURE,
+            SubMass::with_diagonal_inertia(
+                SKYCRANE_DRY_MASS_KG,
+                Vec3Body::zero(),
+                820.0,
+                940.0,
+                820.0,
+            ),
+            true,
+        );
+        for (k, &slot) in SKYCRANE_TANK_SLOTS.iter().enumerate() {
+            let tank = &prop.tanks.tanks[k];
+            sc_mass_mgr.set_component(
+                slot,
+                SubMass::solid_sphere(tank.fuel_mass_kg(), tank.pos_body, tank.radius_m),
+                true,
+            );
+        }
+        sc_mass_mgr.set_component(
+            SKYCRANE_SLOT_ROVER_STOWED,
+            SubMass::with_diagonal_inertia(
+                ROVER_STOWED_MASS_KG,
+                Vec3Body::new(0.0, -0.95, 0.0),
+                280.0,
+                420.0,
+                340.0,
+            ),
+            true,
+        );
+        sc_mass_mgr.recompute();
+        let sc_jet_damping = JetDampingTracker::new(sc_mass_mgr.inertia_total());
+
+        let sc_spawn_pos = craft_pos + sc_rot.body_to_local(Vec3Body::new(0.0, -0.60, 0.0));
+        let (sc_handle, _) = self.world.insert(
+            RigidBodyBuilder::dynamic()
+                .pose(Pose::from_parts(sc_spawn_pos.to_glam(), sc_rot.to_glam()))
+                .linvel(craft_vel.to_glam())
+                .angvel(craft_angvel.to_glam())
+                .can_sleep(false)
+                .ccd_enabled(true),
+            ColliderBuilder::cuboid(1.4, 0.65, 1.3)
+                .density(0.0)
+                .collision_groups(InteractionGroups::none()),
+        );
+        sc_mass_mgr.init_sync_to_rapier(&mut self.world.bodies[sc_handle], &self.world.colliders);
+
+        self.skycrane_propulsion = Some(prop);
+        self.skycrane_handle = Some(sc_handle);
+        self.skycrane_mass_manager = Some(sc_mass_mgr);
+        self.skycrane_jet_damping = Some(sc_jet_damping);
+        self.skycrane_sloshing = Some(AbramsonSloshing::mars2020_skycrane());
+        self.skycrane_stowed_rover = true;
+        self.backshell_separated = true;
+        self.bridles = None;
+        self.rover = None;
+        self.flyaway_active = false;
+        self.touchdown_confirm_timer_s = 0.0;
+        Some(sc_handle)
+    }
+
+    //Libera el Rover estibado al iniciar SKYCRANE_MANEUVER y activa los 3 cables unilaterales de 7.6 m
+    pub fn deploy_rover_on_bridles(&mut self) -> bool {
+        if !self.skycrane_stowed_rover || self.rover.is_some() {
+            return false;
+        }
+        let Some(sc_h) = self.skycrane_handle else {
+            return false;
+        };
+
+        let sc_pos = Vec3Local::from_glam(self.world.bodies[sc_h].translation());
+        let sc_vel = Vec3Local::from_glam(self.world.bodies[sc_h].linvel());
+        let sc_angvel = Vec3Local::from_glam(self.world.bodies[sc_h].angvel());
+        let sc_rot = QuatBodyToLocal::from_glam(*self.world.bodies[sc_h].rotation());
+
+        let r_offset_world = sc_rot.body_to_local(Vec3Body::new(0.0, -1.35, 0.0));
+        let rover_pos = sc_pos + r_offset_world;
+        let rover_vel = sc_vel + sc_angvel.cross(r_offset_world);
+
+        //Desactiva la submasa estibada en MassPropertiesManager conservando momento lineal y angular
+        if let Some(sc_mgr) = &mut self.skycrane_mass_manager {
+            sc_mgr.set_active(SKYCRANE_SLOT_ROVER_STOWED, false);
+            sc_mgr.recompute();
+            if let Some(sc_jd) = &mut self.skycrane_jet_damping {
+                sc_jd.notify_discrete_event(sc_mgr.inertia_total());
+            }
+            sc_mgr.sync_to_rapier(&mut self.world.bodies[sc_h], &self.world.colliders, true);
+        }
+
+        let rover = RockerBogieRover::spawn(
+            &mut self.world,
+            rover_pos.to_glam(),
+            sc_rot.to_glam(),
+            InteractionGroups::new(GROUP_ROVER_CHASSIS, GROUP_TERRAIN, InteractionTestMode::And),
+        );
+        self.world.bodies[rover.chassis_handle].set_linvel(rover_vel.to_glam(), true);
+        self.world.bodies[rover.left_rocker_handle].set_linvel(rover_vel.to_glam(), true);
+        self.world.bodies[rover.right_rocker_handle].set_linvel(rover_vel.to_glam(), true);
+        self.world.bodies[rover.chassis_handle].set_angvel(sc_angvel.to_glam(), true);
+
+        let mut bridles = SkycraneBridleSystem::mars2020();
+        bridles.activate(0.45);
+        self.bridles = Some(bridles);
+        self.rover = Some(rover);
+        self.skycrane_stowed_rover = false;
+        true
+    }
+
+    //Ejecuta el lazo aislado Sensores -> GNC -> Comandos discretos al inicio del sub-step (Zero Ground-Truth)
+    fn step_gnc_and_execute_commands(&mut self, sub_dt: f64) {
+        if self.gnc.is_none() || self.sensor_synth.is_none() {
+            return;
+        }
+
+        //Lee únicamente magnitudes físicas medibles por IMU, radar TDS, cámara LVS e interruptores discretos
+        let (true_pos, true_vel, true_omega_body, true_non_grav_accel_body) =
+            if self.backshell_separated {
+                if let Some(sc_h) = self.skycrane_handle {
+                    let pos = Vec3Local::from_glam(self.world.bodies[sc_h].translation());
+                    let vel = Vec3Local::from_glam(self.world.bodies[sc_h].linvel());
+                    let rot = QuatBodyToLocal::from_glam(*self.world.bodies[sc_h].rotation());
+                    let angvel = Vec3Local::from_glam(self.world.bodies[sc_h].angvel());
+                    (
+                        pos,
+                        vel,
+                        rot.local_to_body(angvel),
+                        self.last_sc_non_grav_accel_body,
+                    )
+                } else {
+                    (Vec3Local::zero(), Vec3Local::zero(), Vec3Body::zero(), Vec3Body::zero())
+                }
+            } else if let Some(p_idx) = self.primary_index {
+                let h = self.aero_bodies[p_idx].handle;
+                let pos = Vec3Local::from_glam(self.world.bodies[h].translation());
+                let vel = Vec3Local::from_glam(self.world.bodies[h].linvel());
+                let rot = QuatBodyToLocal::from_glam(*self.world.bodies[h].rotation());
+                let angvel = Vec3Local::from_glam(self.world.bodies[h].angvel());
+                (
+                    pos,
+                    vel,
+                    rot.local_to_body(angvel),
+                    self.last_primary_non_grav_accel_body,
+                )
+            } else {
+                (Vec3Local::zero(), Vec3Local::zero(), Vec3Body::zero(), Vec3Body::zero())
+            };
+
+        let true_alt_agl = self.spherical_altitude_agl(true_pos);
+        let heatshield_sep = self.heatshield_index.is_some();
+        let chute_fired = self.parachute.is_deployed();
+        let chute_inflated = chute_fired && !self.parachute.is_inflating();
+        let bridles_deployed = self
+            .bridles
+            .as_ref()
+            .is_some_and(|b| b.is_fully_deployed());
+
+        let (mle_actual, mle_cmd, mle_max_avail, prop_kg) = if let Some(prop) =
+            &self.skycrane_propulsion
+        {
+            (
+                prop.mle_actual_throttles(),
+                prop.commanded_throttle,
+                prop.mle_max_available_thrust_n(),
+                prop.remaining_propellant_kg(),
+            )
+        } else {
+            (
+                [0.0; MR80B_ENGINE_COUNT],
+                [0.0; MR80B_ENGINE_COUNT],
+                crate::propulsion::MR80B_MAX_THRUST_N,
+                SKYCRANE_INITIAL_PROPELLANT_KG,
+            )
+        };
+
+        let sensors = self.sensor_synth.as_mut().unwrap().sample(
+            sub_dt,
+            true_pos,
+            true_vel,
+            true_non_grav_accel_body,
+            true_omega_body,
+            true_alt_agl,
+            heatshield_sep,
+            chute_fired,
+            chute_inflated,
+            self.backshell_separated,
+            bridles_deployed,
+            mle_actual,
+            mle_cmd,
+            mle_max_avail,
+            prop_kg,
+        );
+
+        let mut cmd = CommandBus::idle();
+        self.gnc.as_mut().unwrap().step_fsw(&sensors, &mut cmd);
+        self.last_gnc_cmd = cmd;
+
+        //Ejecuta exclusivamente comandos pirotécnicos/discretos emitidos por el CommandBus
+        if cmd.eject_cbms {
+            let _ = self.eject_cruise_balance_masses();
+        }
+        if cmd.eject_ebms_sufr {
+            let _ = self.eject_entry_balance_masses_sufr();
+        }
+        if cmd.deploy_parachute {
+            let _ = self.deploy_parachute();
+        }
+        if cmd.eject_heatshield {
+            let _ = self.eject_heatshield();
+        }
+        if cmd.separate_backshell {
+            let _ = self.separate_backshell_to_pdv();
+        }
+        if cmd.deploy_bridles {
+            let _ = self.deploy_rover_on_bridles();
+        }
+        if cmd.cut_bridles_pyro {
+            if let Some(bridles) = &mut self.bridles {
+                bridles.cut_pyrotechnic();
+            }
+            self.flyaway_active = true;
+        }
+    }
+
     //Avanza el acumulador de tiempo fijo ejecutando sub-stepping adaptativo (120 a 960 Hz)
     pub fn step(&mut self, frame_dt_s: f64) {
         let clamped_dt = frame_dt_s.clamp(0.0, 0.25);
@@ -873,12 +1271,20 @@ impl MarsEdlSimulation {
         self.world.integration_parameters.dt = sub_dt;
         self.summary.last_substeps = substeps;
 
+        self.recenter_terrain_patch_if_needed();
+
         for _ in 0..substeps {
             self.step_single_substep(sub_dt);
         }
     }
 
     fn step_single_substep(&mut self, sub_dt: f64) {
+        //0. Computadora de vuelo autónoma GNC (si está activa): Sensores -> FSW -> CommandBus
+        let gnc_active = self.gnc.is_some();
+        if gnc_active {
+            self.step_gnc_and_execute_commands(sub_dt);
+        }
+
         //1. Ambiente: limpia acumuladores externos y muestrea posición, gravedad y terreno de referencia
         for (_, body) in self.world.bodies.iter_mut() {
             if body.is_dynamic() {
@@ -887,7 +1293,22 @@ impl MarsEdlSimulation {
             }
         }
 
-        let (ref_pos, ref_speed) = if let Some(p_idx) = self.primary_index {
+        let (ref_pos, ref_speed) = if self.backshell_separated {
+            if let Some(sc_h) = self.skycrane_handle {
+                (
+                    Vec3Local::from_glam(self.world.bodies[sc_h].translation()),
+                    self.world.bodies[sc_h].linvel().length(),
+                )
+            } else if let Some(rover) = &self.rover {
+                let h = rover.chassis_handle;
+                (
+                    Vec3Local::from_glam(self.world.bodies[h].translation()),
+                    self.world.bodies[h].linvel().length(),
+                )
+            } else {
+                (Vec3Local::zero(), 0.0)
+            }
+        } else if let Some(p_idx) = self.primary_index {
             let h = self.aero_bodies[p_idx].handle;
             (
                 Vec3Local::from_glam(self.world.bodies[h].translation()),
@@ -909,13 +1330,13 @@ impl MarsEdlSimulation {
         };
 
         let (_, ref_mola) = Self::spherical_mars_gravity_and_mola(ref_pos);
-        let (ground_y, terrain_normal) = if let Some(dem) = &self.terrain {
-            let (gy, n, _) = dem.sample_height_normal_soil(ref_pos.x(), ref_pos.z());
-            (gy, n)
+        let terrain_normal = if let Some(dem) = &self.terrain {
+            let (_, n, _) = dem.sample_height_normal_soil(ref_pos.x(), ref_pos.z());
+            n
         } else {
-            (0.0, Vec3Local::new(0.0, 1.0, 0.0))
+            Vec3Local::new(0.0, 1.0, 0.0)
         };
-        let ref_agl = (ref_pos.y() - ground_y).max(0.0);
+        let ref_agl = self.spherical_altitude_agl(ref_pos).max(0.0);
 
         //2. Viento + PSI (lectura del campo de reflujo de plumas calculado en el sub-step t-1)
         let wind_local = self.wind_field.sample_and_step_with_psi(
@@ -956,15 +1377,29 @@ impl MarsEdlSimulation {
                 .evaluate_with_cg(&self.aero_bodies[idx].mesh, r_cg_body, &atmo, &kin);
 
             //Control RCS de actitud / bank en el vehículo primario antes de separar backshell
-            let rcs_torque_local = if Some(idx) == self.primary_index && self.rcs.enabled {
-                let bank_err = if let Some(target_bank) = self.target_bank_angle_rad {
-                    compute_bank_angle_error_rad(pos, vel, rot, target_bank)
+            let rcs_torque_local = if Some(idx) == self.primary_index && !self.backshell_separated {
+                if gnc_active {
+                    self.rcs.enabled = self.last_gnc_cmd.rcs_enabled;
+                    let tau_rcs_body =
+                        self.rcs
+                            .step_gnc_torque(self.last_gnc_cmd.rcs_torque_cmd_body, sub_dt);
+                    rot.body_to_local(tau_rcs_body)
+                } else if self.rcs.enabled {
+                    let bank_err = if let Some(target_bank) = self.target_bank_angle_rad {
+                        compute_bank_angle_error_rad(pos, vel, rot, target_bank)
+                    } else {
+                        0.0
+                    };
+                    let tau_rcs_body = self.rcs.step_rate_damping(omega_body, bank_err, sub_dt);
+                    rot.body_to_local(tau_rcs_body)
                 } else {
-                    0.0
-                };
-                let tau_rcs_body = self.rcs.step_rate_damping(omega_body, bank_err, sub_dt);
-                rot.body_to_local(tau_rcs_body)
+                    self.rcs.last_torque_body = Vec3Body::zero();
+                    Vec3Local::zero()
+                }
             } else {
+                if Some(idx) == self.primary_index {
+                    self.rcs.last_torque_body = Vec3Body::zero();
+                }
                 Vec3Local::zero()
             };
 
@@ -1110,44 +1545,51 @@ impl MarsEdlSimulation {
                 }
             }
 
-            let mut flyaway_dir = self
-                .flyaway_active
-                .then_some(Vec3Local::new(-0.7071, 0.0, -0.7071));
-            prop.command_guidance(
-                sc_rot,
-                sc_vel,
-                sc_omega_body,
-                -0.75,
-                g_mag,
-                flyaway_dir,
-                sub_dt,
-            );
+            if gnc_active {
+                //Modo GNC autónomo: aplica directamente los comandos de acelerador y máscara del CommandBus
+                prop.set_engines_enabled(self.last_gnc_cmd.mle_enabled);
+                prop.set_mle_gnc_enable_mask(self.last_gnc_cmd.mle_active_mask);
+                prop.set_throttle_commands(&self.last_gnc_cmd.mle_throttle_cmd);
+            } else {
+                let mut flyaway_dir = self
+                    .flyaway_active
+                    .then_some(Vec3Local::new(-0.7071, 0.0, -0.7071));
+                prop.command_guidance(
+                    sc_rot,
+                    sc_vel,
+                    sc_omega_body,
+                    -0.75,
+                    g_mag,
+                    flyaway_dir,
+                    sub_dt,
+                );
 
-            //Detector GNC de Touchdown: evalúa caída de commanded_throttle[8] y descarga de cables tras despliegue
-            if !self.flyaway_active {
-                let td_thresh = prop.gnc_touchdown_throttle_threshold(g_mag);
-                let mean_u = prop.mean_commanded_throttle();
-                if bridles_fully_deployed && current_bridle_tension <= 1.0 && mean_u <= td_thresh {
-                    self.touchdown_confirm_timer_s += sub_dt;
-                    if self.touchdown_confirm_timer_s >= 0.045 {
-                        if let Some(bridles) = &mut self.bridles {
-                            bridles.cut_pyrotechnic();
+                //Detector GNC de Touchdown: evalúa caída de commanded_throttle[8] y descarga de cables tras despliegue
+                if !self.flyaway_active {
+                    let td_thresh = prop.gnc_touchdown_throttle_threshold(g_mag);
+                    let mean_u = prop.mean_commanded_throttle();
+                    if bridles_fully_deployed && current_bridle_tension <= 1.0 && mean_u <= td_thresh {
+                        self.touchdown_confirm_timer_s += sub_dt;
+                        if self.touchdown_confirm_timer_s >= 0.045 {
+                            if let Some(bridles) = &mut self.bridles {
+                                bridles.cut_pyrotechnic();
+                            }
+                            current_bridle_tension = 0.0;
+                            self.flyaway_active = true;
+                            flyaway_dir = Some(Vec3Local::new(-0.7071, 0.0, -0.7071));
+                            prop.command_guidance(
+                                sc_rot,
+                                sc_vel,
+                                sc_omega_body,
+                                -0.75,
+                                g_mag,
+                                flyaway_dir,
+                                0.0,
+                            );
                         }
-                        current_bridle_tension = 0.0;
-                        self.flyaway_active = true;
-                        flyaway_dir = Some(Vec3Local::new(-0.7071, 0.0, -0.7071));
-                        prop.command_guidance(
-                            sc_rot,
-                            sc_vel,
-                            sc_omega_body,
-                            -0.75,
-                            g_mag,
-                            flyaway_dir,
-                            0.0,
-                        );
+                    } else {
+                        self.touchdown_confirm_timer_s = 0.0;
                     }
-                } else {
-                    self.touchdown_confirm_timer_s = 0.0;
                 }
             }
 
@@ -1278,13 +1720,71 @@ impl MarsEdlSimulation {
 
         //7. Inyecta gravedad 3D exacta sobre M(t) actualizado, estabiliza drag leyendo M(t) y aplica fuerzas/torques netos
         let g_scale = self.gravity_scale.max(0.0);
-        for (_, body) in self.world.bodies.iter_mut() {
+        let jezero_global_collision = self
+            .terrain
+            .as_ref()
+            .is_some_and(|d| matches!(d.profile, TerrainProfile::JezeroLandingZone));
+        let canopy_skip = self.canopy_handle;
+        let inv_sub_dt = 1.0 / sub_dt.max(1e-5);
+
+        for (handle, body) in self.world.bodies.iter_mut() {
             if body.is_dynamic() {
                 let pos = Vec3Local::from_glam(body.translation());
                 let (g_vec, _) = Self::spherical_mars_gravity_and_mola(pos);
                 let mass = body.mass();
                 if mass > 0.0 {
                     body.add_force(g_vec.scale(mass * g_scale).to_glam(), false);
+
+                    //Colisión física global contra toda la esfera de Marte fuera del parche HeightField activo
+                    if jezero_global_collision && Some(handle) != canopy_skip {
+                        let inside_patch = self
+                            .terrain
+                            .as_ref()
+                            .is_some_and(|d| d.is_inside_patch(pos.x(), pos.z()));
+                        if !inside_patch {
+                            let r_vec = Vec3Local::new(
+                                pos.x(),
+                                pos.y() + JEZERO_LANDING_RADIUS_M,
+                                pos.z(),
+                            );
+                            let r_mag = r_vec.norm().max(1.0);
+                            let r_surf = sample_global_mars_surface_radius(pos);
+                            let contact_rad = 0.65;
+                            let depth = (r_surf + contact_rad) - r_mag;
+                            if depth > 0.0 {
+                                let n_up = r_vec.scale(1.0 / r_mag);
+                                let vel = Vec3Local::from_glam(body.linvel());
+                                let v_n = vel.dot(n_up);
+                                //Reacción normal elasto-amortiguada estable en f64 + fricción de Coulomb
+                                let k_spring = (mass * 160.0).min(mass * 0.25 * inv_sub_dt * inv_sub_dt);
+                                let c_damp = (mass * 24.0).min(mass * 0.45 * inv_sub_dt);
+                                let f_n = (k_spring * depth.min(4.0) - c_damp * v_n).max(0.0);
+
+                                let v_t = vel - n_up.scale(v_n);
+                                let vt_mag = v_t.norm();
+                                let f_t = if vt_mag > 1e-4 {
+                                    let max_fric = 0.62 * f_n;
+                                    let stop_fric = 0.45 * mass * vt_mag * inv_sub_dt;
+                                    v_t.scale(-max_fric.min(stop_fric) / vt_mag)
+                                } else {
+                                    Vec3Local::zero()
+                                };
+                                body.add_force((n_up.scale(f_n) + f_t).to_glam(), false);
+
+                                let angvel = Vec3Local::from_glam(body.angvel());
+                                body.add_torque(angvel.scale(-0.35 * mass).to_glam(), false);
+
+                                //Evita túnel en impactos a velocidades hipersónicas fuera del parche local
+                                if depth > 0.15 && v_n < 0.0 {
+                                    let clamped_pos = n_up.scale(r_surf + contact_rad)
+                                        - Vec3Local::new(0.0, JEZERO_LANDING_RADIUS_M, 0.0);
+                                    body.set_translation(clamped_pos.to_glam(), false);
+                                    let bounced_vel = v_t.scale(0.85) + n_up.scale((-v_n * 0.06).max(0.0));
+                                    body.set_linvel(bounced_vel.to_glam(), false);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1402,6 +1902,17 @@ impl MarsEdlSimulation {
             current_thrust_n = sc_step.total_thrust_n;
             current_fuel_kg = sc_step.fuel_remaining_kg;
             current_bridle_tension = sc_step.bridle_tension_n;
+
+            let sc_mass = self.world.bodies[sc_step.sc_h].mass().max(1.0);
+            self.last_sc_non_grav_accel_body = sc_step.non_grav_force_body.scale(1.0 / sc_mass);
+        }
+
+        if let Some(p_idx) = self.primary_index {
+            let ph = self.aero_bodies[p_idx].handle;
+            let p_mass = self.world.bodies[ph].mass().max(1.0);
+            let p_rot = QuatBodyToLocal::from_glam(*self.world.bodies[ph].rotation());
+            self.last_primary_non_grav_accel_body =
+                p_rot.local_to_body(primary_non_grav_force.scale(1.0 / p_mass));
         }
 
         //8. Paso de integración física f64 de Rapier y actualización de origen flotante / telemetría
@@ -1419,7 +1930,7 @@ impl MarsEdlSimulation {
         self.summary.wind_x_m_s = wind_local.x();
         self.summary.wind_z_m_s = wind_local.z();
 
-        if let Some(p_idx) = self.primary_index {
+        if let (Some(p_idx), false) = (self.primary_index, self.backshell_separated) {
             let h = self.aero_bodies[p_idx].handle;
             let pos = Vec3Local::from_glam(self.world.bodies[h].translation());
             let vel = Vec3Local::from_glam(self.world.bodies[h].linvel());
@@ -1427,10 +1938,7 @@ impl MarsEdlSimulation {
             self.floating_origin.update_if_needed(pos);
 
             let (g_vec, alt_mola) = self.scaled_mars_gravity_and_mola(pos);
-            let gy = self
-                .terrain
-                .as_ref()
-                .map_or(0.0, |t| t.sample_height(pos.x(), pos.z()));
+            let alt_agl = self.spherical_altitude_agl(pos);
             let mass = self.world.bodies[h].mass().max(1.0);
             let g_load = primary_non_grav_force.norm() / (mass * EARTH_G0_M_S2);
             let speed = vel.norm();
@@ -1444,7 +1952,7 @@ impl MarsEdlSimulation {
             let tilt_deg = aft_up.y().clamp(-1.0, 1.0).acos().to_degrees();
 
             self.summary.altitude_mola_m = alt_mola;
-            self.summary.altitude_agl_m = pos.y() - gy;
+            self.summary.altitude_agl_m = alt_agl;
             self.summary.speed_m_s = speed;
             self.summary.horiz_speed_m_s = vel.x().hypot(vel.z());
             self.summary.vert_speed_m_s = vel.y();
@@ -1492,10 +2000,7 @@ impl MarsEdlSimulation {
             self.floating_origin.update_if_needed(pos);
 
             let (g_vec, alt_mola) = self.scaled_mars_gravity_and_mola(pos);
-            let gy = self
-                .terrain
-                .as_ref()
-                .map_or(0.0, |t| t.sample_height(pos.x(), pos.z()));
+            let alt_agl = self.spherical_altitude_agl(pos);
             let atmo = self.sample_scaled_atmosphere(alt_mola, MARS2020_DIAMETER_M);
             let speed = vel.norm();
             let up_dir = rot.body_to_local(Vec3Body::new(0.0, 1.0, 0.0));
@@ -1504,7 +2009,7 @@ impl MarsEdlSimulation {
             let g_load = sc_non_grav_force.norm() / (mass * EARTH_G0_M_S2);
 
             self.summary.altitude_mola_m = alt_mola;
-            self.summary.altitude_agl_m = pos.y() - gy;
+            self.summary.altitude_agl_m = alt_agl;
             self.summary.speed_m_s = speed;
             self.summary.horiz_speed_m_s = vel.x().hypot(vel.z());
             self.summary.vert_speed_m_s = vel.y();
@@ -1532,9 +2037,11 @@ impl MarsEdlSimulation {
 
     //Posición lógica en f64 del cuerpo principal rastreado para sincronizar cámara y planeta
     pub fn tracked_world_pos(&self) -> Vec3Local {
-        if let Some(p_idx) = self.primary_index {
-            let h = self.aero_bodies[p_idx].handle;
-            return Vec3Local::from_glam(self.world.bodies[h].translation());
+        if !self.backshell_separated {
+            if let Some(p_idx) = self.primary_index {
+                let h = self.aero_bodies[p_idx].handle;
+                return Vec3Local::from_glam(self.world.bodies[h].translation());
+            }
         }
         if self.flyaway_active {
             if let Some(rover) = &self.rover {

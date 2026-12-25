@@ -1,0 +1,221 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 24px;
+  font-family: system-ui, sans-serif;
+}
+
+.view[hidden] {
+  display: none;
+}
+
+.menu-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.vehicles-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.vehicles-header h1 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.vehicles-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.vehicle-card {
+  width: 100%;
+  border: 1px solid #ccc;
+  padding: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.vehicle-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #121214;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.vehicle-thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.vehicle-name {
+  margin: 0 0 4px;
+  font-size: 1rem;
+}
+
+.vehicle-meta {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.view-studio {
+  position: fixed;
+  inset: 0;
+  background: #121214;
+  overflow: hidden;
+}
+
+.studio-canvas-host {
+  position: absolute;
+  inset: 0;
+}
+
+.studio-canvas-host canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.studio-back-btn {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 1;
+}
+
+.descent-vehicle-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.descent-vehicle-btn {
+  padding: 8px 12px;
+  border: 1px solid #999;
+  background: transparent;
+  cursor: pointer;
+}
+
+.descent-vehicle-btn.is-selected {
+  border-color: #111;
+  font-weight: 600;
+  outline: 2px solid #111;
+}
+
+.descent-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.mars-hud {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 5px 18px;
+  padding: 10px 14px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: rgba(242, 245, 248, 0.94);
+  background: rgba(8, 10, 14, 0.56);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.mars-hud-label {
+  color: rgba(205, 212, 220, 0.72);
+  letter-spacing: 0.04em;
+}
+
+.mars-hud-value {
+  text-align: right;
+  font-weight: 600;
+}
+
+.mars-hud-value.is-alert {
+  color: #ff6b4a;
+}
+
+.edl-controls {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  font-family: Consolas, "Courier New", monospace;
+  background: rgba(8, 10, 14, 0.56);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+}
+
+.edl-ctrl-btn {
+  padding: 5px 9px;
+  font-family: inherit;
+  font-size: 11px;
+  color: rgba(242, 245, 248, 0.92);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.edl-ctrl-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.edl-ctrl-btn.is-active {
+  background: rgba(217, 75, 30, 0.45);
+  border-color: rgba(255, 145, 96, 0.72);
+}
+
+.edl-ctrl-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.studio-spec-hud {
+  top: auto;
+  bottom: 16px;
+}
+
+.studio-spec-title {
+  grid-column: 1 / -1;
+  padding-bottom: 6px;
+  margin-bottom: 2px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: rgba(242, 245, 248, 0.96);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+}

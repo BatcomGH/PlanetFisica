@@ -27,6 +27,7 @@ dist-ssr/
 #Rust / Cargo / WebAssembly (wasm-pack)
 #==============================================================================
 **/target/
+crates/*/pkg/
 submotor_fisicas/pkg/
 submotor_fisicas/crates/*/pkg/
 **/*.rs.bk

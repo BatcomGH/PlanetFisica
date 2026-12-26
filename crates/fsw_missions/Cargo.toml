@@ -1,0 +1,14 @@
+[package]
+name = "fsw_missions"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+physics_core = { path = "../physics_core" }
+nalgebra = { workspace = true }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"

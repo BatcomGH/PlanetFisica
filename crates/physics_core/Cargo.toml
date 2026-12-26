@@ -1,0 +1,20 @@
+[package]
+name = "physics_core"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+rapier3d-f64 = { workspace = true }
+nalgebra = { workspace = true }
+glamx = { workspace = true }
+rand_xoshiro = { workspace = true }
+rand_core = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"

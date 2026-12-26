@@ -2,10 +2,10 @@ import * as THREE from "three";
 import initWasm, {
   AeroEngine,
   type InitOutput,
-} from "../submotor_fisicas/crates/aero_engine/pkg/aero_engine.js";
-import wasmUrl from "../submotor_fisicas/crates/aero_engine/pkg/aero_engine_bg.wasm?url";
+} from "../crates/wasm_app/pkg/wasm_app.js";
+import wasmUrl from "../crates/wasm_app/pkg/wasm_app_bg.wasm?url";
 
-//Constantes de diseño de buffers Zero-Copy (deben coincidir exactamente con crates/aero_engine/src/lib.rs)
+//Constantes de diseño de buffers Zero-Copy (coinciden bit a bit con crates/wasm_app y physics_core::gnc::bus)
 export const FLOATS_PER_TRANSFORM = 7;
 
 export const BODY_SLOT_PRIMARY = 0;
@@ -97,6 +97,86 @@ export const EDL_PHASE_CONST_VEL_DECEL = 8;
 export const EDL_PHASE_SKYCRANE = 9;
 export const EDL_PHASE_TOUCHDOWN = 10;
 
+//Estado de retorno StepStatus (#[repr(u32)])
+export const STEP_STATUS_COMPLETED_FRAME = 0;
+export const STEP_STATUS_NEEDS_FSW_TICK = 1;
+
+export const FSW_MODE_NONE = 0;
+export const FSW_MODE_BUILTIN_MARS2020 = 1;
+export const FSW_MODE_EXTERNAL_JS = 2;
+
+export const PLANET_PRESET_MARS = 0;
+export const PLANET_PRESET_EARTH = 1;
+export const PLANET_PRESET_MOON = 2;
+export const PLANET_PRESET_TITAN = 3;
+
+//Offsets congelados de #[repr(C)] SensorBus (328 B = 39 f64 + 4 u32)
+export const SENSOR_BUS_BYTE_LEN = 328;
+export const SENSOR_BUS_F64_LEN = 39;
+export const SENSOR_BUS_U32_BYTE_OFFSET = 312;
+export const SENSOR_BUS_U32_LEN = 4;
+
+export const SB_F64_SIM_TIME = 0;
+export const SB_F64_IMU_ACCEL_X = 1;
+export const SB_F64_IMU_ACCEL_Y = 2;
+export const SB_F64_IMU_ACCEL_Z = 3;
+export const SB_F64_IMU_GYRO_X = 4;
+export const SB_F64_IMU_GYRO_Y = 5;
+export const SB_F64_IMU_GYRO_Z = 6;
+export const SB_F64_RADAR_RANGE_0 = 7;
+export const SB_F64_RADAR_VEL_0 = 13;
+export const SB_F64_OPTICAL_POS_X = 19;
+export const SB_F64_OPTICAL_POS_Y = 20;
+export const SB_F64_OPTICAL_POS_Z = 21;
+export const SB_F64_BARO_PRESSURE = 22;
+export const SB_F64_TANK_FUEL_0 = 23;
+export const SB_F64_TANK_PRESSURE_0 = 31;
+
+export const SB_U32_RADAR_VALID_MASK = 0;
+export const SB_U32_OPTICAL_VALID = 1;
+export const SB_U32_PYRO_FIRED_MASK = 2;
+export const SB_U32_CONTACT_SENSOR_MASK = 3;
+
+//Offsets congelados de #[repr(C)] CommandBus (456 B = 56 f64 + 2 u32)
+export const COMMAND_BUS_BYTE_LEN = 456;
+export const COMMAND_BUS_F64_LEN = 56;
+export const COMMAND_BUS_U32_BYTE_OFFSET = 448;
+export const COMMAND_BUS_U32_LEN = 2;
+
+export const CB_F64_ENGINE_THROTTLE_0 = 0;
+export const CB_F64_ENGINE_GIMBAL_0 = 16;
+export const CB_F64_AERO_SURFACE_0 = 48;
+
+export const CB_U32_RCS_PULSE_MASK = 0;
+export const CB_U32_PYRO_COMMAND_MASK = 1;
+
+//Canales pirotécnicos, sensores de contacto y pulsos RCS discretos
+export const PYRO_CH_BALLAST_A = 1 << 0;
+export const PYRO_CH_BALLAST_B = 1 << 1;
+export const PYRO_CH_DEPLOY_PARACHUTE = 1 << 2;
+export const PYRO_CH_JETTISON_AERO = 1 << 3;
+export const PYRO_CH_SEPARATE_STAGE = 1 << 4;
+export const PYRO_CH_DEPLOY_TETHERS = 1 << 5;
+export const PYRO_CH_CUT_TETHERS = 1 << 6;
+
+export const CONTACT_PARACHUTE_INFLATED = 1 << 0;
+export const CONTACT_TETHERS_EXTENDED = 1 << 1;
+export const CONTACT_TERRAIN_TOUCHDOWN = 1 << 2;
+
+export const RCS_PULSE_POS_X = 1 << 0;
+export const RCS_PULSE_NEG_X = 1 << 1;
+export const RCS_PULSE_POS_Y = 1 << 2;
+export const RCS_PULSE_NEG_Y = 1 << 3;
+export const RCS_PULSE_POS_Z = 1 << 4;
+export const RCS_PULSE_NEG_Z = 1 << 5;
+
+export type ExternalFswCallback = (
+  sensorF64: Float64Array,
+  sensorU32: Uint32Array,
+  commandF64: Float64Array,
+  commandU32: Uint32Array,
+) => void;
+
 let wasmInitPromise: Promise<InitOutput> | null = null;
 let wasmExportsCache: InitOutput | null = null;
 
@@ -136,6 +216,15 @@ export class WasmAeroBridge {
   private readonly gncPtr: number;
   private readonly gncLen: number;
 
+  private readonly sensorBusPtr: number;
+  private readonly sensorBusF64Len: number;
+  private readonly sensorBusU32ByteOffset: number;
+  private readonly sensorBusU32Len: number;
+  private readonly commandBusPtr: number;
+  private readonly commandBusF64Len: number;
+  private readonly commandBusU32ByteOffset: number;
+  private readonly commandBusU32Len: number;
+
   private lastBuffer: ArrayBufferLike | null = null;
   private transformsView: Float32Array = new Float32Array(0);
   private telemetryView: Float32Array = new Float32Array(0);
@@ -145,6 +234,11 @@ export class WasmAeroBridge {
   private rcsView: Float32Array = new Float32Array(0);
   private psiView: Float32Array = new Float32Array(0);
   private gncView: Float32Array = new Float32Array(0);
+  private sensorBusF64View: Float64Array = new Float64Array(0);
+  private sensorBusU32View: Uint32Array = new Uint32Array(0);
+  private commandBusF64View: Float64Array = new Float64Array(0);
+  private commandBusU32View: Uint32Array = new Uint32Array(0);
+  private externalFswCallback: ExternalFswCallback | null = null;
   private disposed = false;
 
   private constructor(exports: InitOutput) {
@@ -168,7 +262,20 @@ export class WasmAeroBridge {
     this.gncPtr = this.engine.gnc_buffer_ptr();
     this.gncLen = this.engine.gnc_buffer_len();
 
+    this.sensorBusPtr = this.engine.sensor_bus_ptr();
+    this.sensorBusF64Len = this.engine.sensor_bus_f64_len();
+    this.sensorBusU32ByteOffset = this.engine.sensor_bus_u32_byte_offset();
+    this.sensorBusU32Len = this.engine.sensor_bus_u32_len();
+    this.commandBusPtr = this.engine.command_bus_ptr();
+    this.commandBusF64Len = this.engine.command_bus_f64_len();
+    this.commandBusU32ByteOffset = this.engine.command_bus_u32_byte_offset();
+    this.commandBusU32Len = this.engine.command_bus_u32_len();
+
     this.refreshViewsIfNeeded();
+  }
+
+  public static fromExports(exports: InitOutput): WasmAeroBridge {
+    return new WasmAeroBridge(exports);
   }
 
   public static async create(): Promise<WasmAeroBridge> {
@@ -176,7 +283,7 @@ export class WasmAeroBridge {
     return new WasmAeroBridge(exports);
   }
 
-  //Recrea las vistas Float32Array únicamente si WebAssembly.Memory creció (0 asignaciones por frame)
+  //Recrea las vistas tipadas únicamente si WebAssembly.Memory creció (0 asignaciones por frame)
   private refreshViewsIfNeeded(): void {
     const buf = this.memory.buffer;
     if (this.lastBuffer === buf) {
@@ -191,6 +298,18 @@ export class WasmAeroBridge {
     this.rcsView = new Float32Array(buf, this.rcsPtr, this.rcsLen);
     this.psiView = new Float32Array(buf, this.psiPtr, this.psiLen);
     this.gncView = new Float32Array(buf, this.gncPtr, this.gncLen);
+    this.sensorBusF64View = new Float64Array(buf, this.sensorBusPtr, this.sensorBusF64Len);
+    this.sensorBusU32View = new Uint32Array(
+      buf,
+      this.sensorBusPtr + this.sensorBusU32ByteOffset,
+      this.sensorBusU32Len,
+    );
+    this.commandBusF64View = new Float64Array(buf, this.commandBusPtr, this.commandBusF64Len);
+    this.commandBusU32View = new Uint32Array(
+      buf,
+      this.commandBusPtr + this.commandBusU32ByteOffset,
+      this.commandBusU32Len,
+    );
   }
 
   public get transforms(): Float32Array {
@@ -233,6 +352,30 @@ export class WasmAeroBridge {
     return this.gncView;
   }
 
+  public get sensorBusF64(): Float64Array {
+    this.refreshViewsIfNeeded();
+    return this.sensorBusF64View;
+  }
+
+  public get sensorBusU32(): Uint32Array {
+    this.refreshViewsIfNeeded();
+    return this.sensorBusU32View;
+  }
+
+  public get commandBusF64(): Float64Array {
+    this.refreshViewsIfNeeded();
+    return this.commandBusF64View;
+  }
+
+  public get commandBusU32(): Uint32Array {
+    this.refreshViewsIfNeeded();
+    return this.commandBusU32View;
+  }
+
+  public get fswMode(): number {
+    return this.engine.fsw_mode();
+  }
+
   public setTimeScale(scale: number): void {
     this.refreshViewsIfNeeded();
     this.inputsView[IN_TIME_SCALE] = scale;
@@ -253,13 +396,45 @@ export class WasmAeroBridge {
     }
   }
 
+  public enableExternalJsFsw(
+    seed: number,
+    noiseScale: number,
+    callback: ExternalFswCallback | null = null,
+  ): void {
+    this.externalFswCallback = callback;
+    this.engine.enable_external_js_fsw(seed >>> 0, noiseScale);
+    this.refreshViewsIfNeeded();
+  }
+
+  public setExternalFswCallback(callback: ExternalFswCallback | null): void {
+    this.externalFswCallback = callback;
+  }
+
+  public setExternalFswHz(hz: number): void {
+    this.engine.set_external_fsw_hz(hz);
+  }
+
   public resetMars2020Entry(seed: number): void {
+    this.externalFswCallback = null;
     this.engine.reset_mars2020_entry(seed >>> 0);
     this.refreshViewsIfNeeded();
   }
 
+  public resetMars2020EntryOnPlanet(planetId: number, seed: number): void {
+    this.externalFswCallback = null;
+    this.engine.reset_mars2020_entry_on_planet(planetId >>> 0, seed >>> 0);
+    this.refreshViewsIfNeeded();
+  }
+
   public resetSkycraneLanding(seed: number): void {
+    this.externalFswCallback = null;
     this.engine.reset_skycrane_landing(seed >>> 0);
+    this.refreshViewsIfNeeded();
+  }
+
+  public resetSkycraneLandingOnPlanet(planetId: number, seed: number): void {
+    this.externalFswCallback = null;
+    this.engine.reset_skycrane_landing_on_planet(planetId >>> 0, seed >>> 0);
     this.refreshViewsIfNeeded();
   }
 
@@ -276,12 +451,53 @@ export class WasmAeroBridge {
   }
 
   public triggerSkycranePhase(): void {
+    this.externalFswCallback = null;
     this.engine.trigger_skycrane_phase();
+    this.refreshViewsIfNeeded();
+  }
+
+  public stepUntilFswTick(dtSeconds: number): number {
+    if (this.disposed) {
+      return STEP_STATUS_COMPLETED_FRAME;
+    }
+    const status = this.engine.step_until_fsw_tick(dtSeconds);
+    this.refreshViewsIfNeeded();
+    return status;
+  }
+
+  public resumeAfterFsw(): number {
+    if (this.disposed) {
+      return STEP_STATUS_COMPLETED_FRAME;
+    }
+    const status = this.engine.resume_after_fsw();
+    this.refreshViewsIfNeeded();
+    return status;
+  }
+
+  public stepWithExternalFsw(dtSeconds: number, callback: ExternalFswCallback): void {
+    if (this.disposed) {
+      return;
+    }
+    let status = this.engine.step_until_fsw_tick(dtSeconds);
+    while (status === STEP_STATUS_NEEDS_FSW_TICK) {
+      this.refreshViewsIfNeeded();
+      callback(
+        this.sensorBusF64View,
+        this.sensorBusU32View,
+        this.commandBusF64View,
+        this.commandBusU32View,
+      );
+      status = this.engine.resume_after_fsw();
+    }
     this.refreshViewsIfNeeded();
   }
 
   public step(dtSeconds: number): void {
     if (this.disposed) {
+      return;
+    }
+    if (this.externalFswCallback !== null) {
+      this.stepWithExternalFsw(dtSeconds, this.externalFswCallback);
       return;
     }
     this.engine.step(dtSeconds);

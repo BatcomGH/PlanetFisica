@@ -1,0 +1,18 @@
+# STATUS.md — Relevo del Simulador Planetario Universal
+
+- **Estado actual:** `G4` completada (`physics_core::gnc::bus::{SensorBus [328 B], CommandBus [456 B], StepStatus [4 B]}` `#[repr(C)]`/`#[repr(u32)]`, aislamiento ciego de `fsw_missions::Mars2020Fsw` sin imports internos de `physics_core`, y bucle Zero-Copy `step_until_fsw_tick()`/`resume_after_fsw()` con `BuiltinFsw` + `ExternalJs` en `wasm_app` y `src/wasm_bridge.ts`).
+- **Siguiente subfase:** `G5a` (`VehicleBlueprint`, fábrica procedural `GeometrySource`, primitivas Three.js, colisionadores compuestos Rapier y paneles aero analíticos sin cargador `.glb`).
+- **Structs congelados (`physics_core` + `fsw_missions`):**
+  - `planet::{PlanetConfig, PlanetRawParams, BekkerWongParams}` (`ATMO_LUT_LEN=512`, `CP_MAX_LUT_LEN=256`, `SAHA_T_LEN=64`, `SAHA_P_LEN=16`, `TERRAIN_MATERIAL_COUNT=8`).
+  - `aero::world::{AeroWorld, AeroBodySlice, AeroBodyRegistration}` (`MAX_AERO_BODIES=32`, `MAX_AERO_PANELS=4096`, `MAX_CONTROL_SURFACES=16`, `CMQ_LUT_LEN=32`, `MAX_THERMAL_MATERIALS=16`, `MAX_THERMAL_EVENTS=64`, `new_boxed()` 64 B); `aero::{AeroSolver, surfaces::ControlSurface, damping::PitchDampingModel, mesh_soa::AeroMeshSoa, parachute::SupersonicParachute}`.
+  - `thermal::{ThermalSolver, materials::ThermalMaterial, failure::ThermalFailureQueue, ablation::AblativeMaterial}`, `atmosphere::{AtmosphereSample, wind::{WindProfile, WindField}}`, `terrain::{TerrainDem, terramechanics::DifferentialWheelVehicle}`.
+  - `mass::{MassPropertiesManager, MassPropertiesPool}` (`MAX_MASS_BODIES=16`, `MAX_SUBMASSES=16`); `propulsion::{PropulsionSystem, pool::PropulsionPool, tethers::TetherPool}` (`MAX_POOL_TANKS=16`, `MAX_POOL_ENGINES=32`, `MAX_TETHERS=16`).
+  - `physics::collisions::{SeparationGuardQueue, GROUP_TERRAIN..GROUP_DEBRIS}` (`MAX_SEPARATION_GUARDS=16`, `20 ms`); `physics::damage::{JointPool, ContactForceCollector, StructuralFailureQueue}` (`MAX_BREAKABLE_JOINTS=32`, `64`).
+  - `gnc::bus::{SensorBus, CommandBus, StepStatus, FlightComputer}` (`SensorBus=328 B`: `39 f64` `[0..312)` + `4 u32` `[312..328)`; `CommandBus=456 B`: `56 f64` `[0..448)` + `2 u32` `[448..456)`; `StepStatus`: `CompletedFrame=0`, `NeedsFswTick=1`); `gnc::{SensorSuiteConfig, SensorSynthesizer, PlantSensorInput}`.
+  - `fsw_missions::{Mars2020Fsw, FswRom, EdlState, frames::{Vec3Local, Vec3Body, QuatBodyToLocal}}` (solo depende de `nalgebra` + `physics_core::gnc::bus`).
+- **Puente WASM Zero-Copy (`wasm_app::AeroEngine`, `#[repr(C, align(64))]`, `crates/wasm_app/pkg/wasm_app.js` + `src/wasm_bridge.ts`):**
+  - `f32`: `transforms: 112` (`16 * 7`, slots `0..=6`), `telemetry: 32` (`0..=31`), `thermal: 640` (`320 * 2`), `inputs: 16` (`0..=3`), `commanded_throttle: 8`, `rcs_thrusters: 8`, `psi_field: 16` (`0..=8`), `gnc_state: 16` (`0..=14`).
+  - `f64`/`u32` GNC: `sensor_bus_ptr` (`Float64Array[39]` `@+0`, `Uint32Array[4]` `@+312`), `command_bus_ptr` (`Float64Array[56]` `@+0`, `Uint32Array[2]` `@+448`), `step_until_fsw_tick(dt) -> u32`, `resume_after_fsw() -> u32`.
+- **Últimas pruebas exitosas:**
+  - `cargo test --release --no-fail-fast` (13 suites + libs, excl. 1 fallo preexistente en `mars2020_gnc_tests`) -> **116 passed, 0 failed** (`physics_core` 36/36, `wasm_app` 2/2, `A1`–`A7`, `I1`–`I7`, `SI1`–`SI6`, `G0`, `G0b`, `G1` 5/5, `G1b` 5/5, `G2` 5/5, `G3a` 4/4, `G3b`/`G3` 4/4, `G4`/`G5`/`G7` 5/5, `S5=0 B`).
+  - `RUSTFLAGS="-C target-feature=+simd128" wasm-pack build crates/wasm_app --target web --release` -> **OK**; `npx tsc --noEmit` -> **OK**; Node WASM+JS `G5` PD Hover (`960` ticks, `alt=17.976 m`, `vy=0.048 m/s`, `tilt=0.122°`, `0` recreaciones de vistas) -> **OK**; nota preexistente: `mars2020_gnc_tests` 6/7 (`t=390.58 s`, `err_trn=4.10 m`, `fuel=7.8 kg`).

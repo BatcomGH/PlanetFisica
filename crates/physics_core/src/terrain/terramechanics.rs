@@ -3,7 +3,9 @@
 use rapier3d_f64::prelude::*;
 
 use crate::math::frames::{QuatBodyToLocal, Vec3Body};
-use crate::physics::collisions::compound_cuboid_collider;
+use crate::physics::collisions::{
+    compound_cuboid_collider, vehicle_interaction_groups, GROUP_ALL_DYNAMIC, GROUP_TERRAIN,
+};
 use crate::planet::BekkerWongParams;
 use crate::terrain::{SoilClass, SoilProperties, TerrainDem};
 
@@ -191,6 +193,30 @@ impl DifferentialWheelVehicle {
         collision_groups: InteractionGroups,
         config: WheeledVehicleConfig,
     ) -> Self {
+        Self::spawn_with_material(
+            world,
+            spawn_pos,
+            spawn_rot,
+            collision_groups,
+            true,
+            0.6,
+            0.05,
+            config,
+        )
+    }
+
+    //Inserta chasis y brazos con parámetros de colisión, CCD, fricción y restitución desde blueprint
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_material(
+        world: &mut PhysicsWorld,
+        spawn_pos: Vector,
+        spawn_rot: Rotation,
+        collision_groups: InteractionGroups,
+        ccd_enabled: bool,
+        friction: f64,
+        restitution: f64,
+        config: WheeledVehicleConfig,
+    ) -> Self {
         world.integration_parameters.num_solver_iterations =
             world.integration_parameters.num_solver_iterations.max(20);
         world.integration_parameters.warmstart_joints = true;
@@ -204,9 +230,14 @@ impl DifferentialWheelVehicle {
                     config.chassis_inertia,
                 ))
                 .can_sleep(false)
-                .ccd_enabled(true)
+                .ccd_enabled(ccd_enabled)
                 .additional_solver_iterations(8),
-            compound_cuboid_collider(config.chassis_half_extents, collision_groups, 0.6, 0.05),
+            compound_cuboid_collider(
+                config.chassis_half_extents,
+                collision_groups,
+                friction,
+                restitution,
+            ),
         );
 
         let side_mprops =
@@ -215,17 +246,22 @@ impl DifferentialWheelVehicle {
         let left_world_pos = spawn_pos + spawn_rot * config.left_pivot_local;
         let right_world_pos = spawn_pos + spawn_rot * config.right_pivot_local;
 
-        //El contacto rueda-suelo se resuelve mediante rigidez elástica de rueda y Bekker-Wong sin doble rebote
-        let arm_sensor_group = InteractionGroups::none();
+        //Brazos excluyen el terreno (contacto rueda-suelo vía Bekker-Wong) manteniendo colisión mutua real
+        let arm_filter = collision_groups.filter.difference(GROUP_TERRAIN);
+        let arm_groups = if arm_filter.is_empty() {
+            vehicle_interaction_groups(collision_groups.memberships, GROUP_ALL_DYNAMIC)
+        } else {
+            vehicle_interaction_groups(collision_groups.memberships, arm_filter)
+        };
 
         let (left_arm_handle, _) = world.insert(
             RigidBodyBuilder::dynamic()
                 .pose(Pose::from_parts(left_world_pos, spawn_rot))
                 .additional_mass_properties(side_mprops)
                 .can_sleep(false)
-                .ccd_enabled(true)
+                .ccd_enabled(ccd_enabled)
                 .additional_solver_iterations(8),
-            compound_cuboid_collider(config.side_half_extents, arm_sensor_group, 0.5, 0.0),
+            compound_cuboid_collider(config.side_half_extents, arm_groups, friction, restitution),
         );
 
         let (right_arm_handle, _) = world.insert(
@@ -233,9 +269,9 @@ impl DifferentialWheelVehicle {
                 .pose(Pose::from_parts(right_world_pos, spawn_rot))
                 .additional_mass_properties(side_mprops)
                 .can_sleep(false)
-                .ccd_enabled(true)
+                .ccd_enabled(ccd_enabled)
                 .additional_solver_iterations(8),
-            compound_cuboid_collider(config.side_half_extents, arm_sensor_group, 0.5, 0.0),
+            compound_cuboid_collider(config.side_half_extents, arm_groups, friction, restitution),
         );
 
         //Articulaciones de revoluta alrededor del eje transversal +Z del chasis

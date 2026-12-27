@@ -456,6 +456,26 @@ impl AeroWorld {
         (&self.wall_temp[start..end], &self.ablation_depth[start..end])
     }
 
+    ///Devuelve la temperatura superficial máxima actual [K] de un `AeroBodySlice` activo (Zero-Heap).
+    #[inline]
+    pub fn max_wall_temp_for_body(&self, rb_handle: RigidBodyHandle) -> Option<f64> {
+        for b in 0..self.body_count {
+            let slice = &self.bodies[b];
+            if slice.active && slice.rb_handle == rb_handle && slice.panel_count > 0 {
+                let start = slice.panel_start as usize;
+                let end = start + (slice.panel_count as usize);
+                let mut max_t = 0.0_f64;
+                for &t in &self.wall_temp[start..end] {
+                    if t > max_t {
+                        max_t = t;
+                    }
+                }
+                return Some(max_t);
+            }
+        }
+        None
+    }
+
     #[inline]
     pub fn used_panels(&self) -> usize {
         self.panel_cursor as usize

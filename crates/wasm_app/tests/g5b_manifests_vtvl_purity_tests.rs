@@ -62,7 +62,7 @@ fn g5b_all_planet_vehicle_and_mission_json_cartridges_validate_schema_v1() {
     let stage = lunar_v.primary_stage().expect("etapa única VTVL");
     assert_eq!(stage.collider.primitives.len(), 5); //cuerpo central + 4 patas
     let col = stage
-        .build_compound_collider(stage.default_terrain_interaction_groups())
+        .build_stage_collider()
         .expect("colisionador compuesto válido")
         .build();
     assert_eq!(col.density(), 0.0);

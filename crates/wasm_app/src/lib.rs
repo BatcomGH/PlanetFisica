@@ -950,7 +950,7 @@ impl AeroEngine {
             count += 1;
 
             if sim.powered_stowed_payload && sim.surface_vehicle.is_none() {
-                let stowed_pos = pos + rot.body_to_local(Vec3Body::new(0.0, -0.95, 0.0));
+                let stowed_pos = pos + rot.body_to_local(sim.powered_stowed_payload_cg_body);
                 Self::write_slot_from_origin(
                     &mut self.transforms.0,
                     origin,

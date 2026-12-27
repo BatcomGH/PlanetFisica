@@ -65,6 +65,7 @@ pub struct SupersonicParachute {
     deployed: bool,
     line_stretched: bool,
     failed: bool,
+    riser_severed: bool,
     elapsed_since_deploy_s: f64,
     elapsed_since_stretch_s: f64,
     peak_tension_n: f64,
@@ -81,6 +82,7 @@ impl SupersonicParachute {
             deployed: false,
             line_stretched: false,
             failed: false,
+            riser_severed: false,
             elapsed_since_deploy_s: 0.0,
             elapsed_since_stretch_s: 0.0,
             peak_tension_n: 0.0,
@@ -124,12 +126,24 @@ impl SupersonicParachute {
 
     #[inline]
     pub fn is_inflating(&self) -> bool {
-        self.deployed && !self.failed && self.elapsed_since_stretch_s < 2.5
+        self.deployed && !self.failed && !self.riser_severed && self.elapsed_since_stretch_s < 2.5
     }
 
     #[inline]
     pub fn has_failed(&self) -> bool {
         self.failed
+    }
+
+    ///Indica si la línea de suspensión del paracaídas fue cortada por cizalla, fusión o sobrecarga.
+    #[inline]
+    pub fn is_riser_severed(&self) -> bool {
+        self.riser_severed
+    }
+
+    ///Corta físicamente la línea de suspensión dejando la campana desacoplada del vehículo portador.
+    #[inline]
+    pub fn sever_riser(&mut self) {
+        self.riser_severed = true;
     }
 
     #[inline]
@@ -147,6 +161,7 @@ impl SupersonicParachute {
         self.deployed = true;
         self.line_stretched = false;
         self.failed = false;
+        self.riser_severed = false;
         self.elapsed_since_deploy_s = 0.0;
         self.elapsed_since_stretch_s = 0.0;
         self.config.dry_mass_kg * self.config.mortar_ejection_speed_m_s
@@ -230,12 +245,12 @@ impl SupersonicParachute {
             Vec3Local::zero()
         };
 
-        //Restricción unilateral solo-tracción cuando la separación supera line_length_m
+        //Restricción unilateral solo-tracción cuando la línea sigue intacta y supera line_length_m
         let mut tension_n = 0.0;
         let mut f_on_body = Vec3Local::zero();
         let mut f_on_canopy = Vec3Local::zero();
 
-        if dist > self.config.line_length_m && dist > 1e-6 {
+        if !self.riser_severed && dist > self.config.line_length_m && dist > 1e-6 {
             let dir_to_canopy = delta.scale(1.0 / dist);
             let stretch = dist - self.config.line_length_m;
             let rel_vel_along = (canopy_vel_local - body_anchor_vel_local).dot(dir_to_canopy);
@@ -248,6 +263,7 @@ impl SupersonicParachute {
                 }
                 if tension_n > self.config.limit_load_n * self.config.ultimate_load_factor {
                     self.failed = true;
+                    self.riser_severed = true;
                     return ParachuteLoadOutput {
                         drag_force_on_canopy_local: Vec3Local::zero(),
                         riser_force_on_body_local: Vec3Local::zero(),

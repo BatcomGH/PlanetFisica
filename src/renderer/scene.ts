@@ -22,6 +22,7 @@ import {
   createPerseveranceRover,
   ROVER_BRIDLE_DESIGN_ANCHORS,
   ROVER_UMBILICAL_DESIGN_ANCHOR,
+  type RoverStageModel,
 } from "../models/perseverance/rover";
 import {
   createSkyCrane,
@@ -61,6 +62,7 @@ import {
   TEL_REL_SPEED_M_S,
   TEL_SHOCK_STANDOFF_M,
   TEL_SHOCK_TEMP_K,
+  TEL_SIM_TIME_S,
   TEL_STAG_HEAT_FLUX_W_M2,
   TEL_TOTAL_THRUST_N,
   TEL_VEL_DIR_X,
@@ -94,6 +96,9 @@ const DEFAULT_SKYCRANE_SEED = 0x5c7c2020;
 //Vectores y cuaterniones reutilizables: cero asignaciones en el bucle rAF
 const SCRATCH_CRAFT_WORLD = new THREE.Vector3();
 const SCRATCH_TRACKED_REL = new THREE.Vector3();
+const SCRATCH_PRIM_POS = new THREE.Vector3();
+const SCRATCH_PRIM_QUAT = new THREE.Quaternion();
+const SCRATCH_MOUNT_OFFSET = new THREE.Vector3();
 const SCRATCH_POS = new THREE.Vector3();
 const SCRATCH_QUAT = new THREE.Quaternion();
 const SCRATCH_INV_QUAT = new THREE.Quaternion();
@@ -109,6 +114,7 @@ const SCRATCH_CABLE_DIR = new THREE.Vector3();
 const SCRATCH_CABLE_MID = new THREE.Vector3();
 const SCRATCH_CABLE_SCALE = new THREE.Vector3();
 const SCRATCH_CABLE_QUAT = new THREE.Quaternion();
+const MOUNT_QUAT = new THREE.Quaternion(0, 0, Math.SQRT1_2, Math.SQRT1_2);
 const SCRATCH_ATMO: MarsAtmoSample = {
   temperatureK: 235,
   pressurePa: 724,
@@ -120,8 +126,13 @@ const SCRATCH_ATMO: MarsAtmoSample = {
 };
 
 const STUDIO_CABLE_COUNT = 4;
-const SKYCRANE_VISUAL_OFFSET_Y = -0.55;
-const ROVER_VISUAL_OFFSET_Y = -0.92;
+//Alineación exacta con studioPhysics.ts y mars2020.json para transición continua sin saltos
+const SKYCRANE_VISUAL_OFFSET_Y = -1.15;
+const ROVER_VISUAL_OFFSET_Y = -0.8825;
+const BACKSHELL_SKYCRANE_OFFSET_Y = 2.15;
+const BACKSHELL_ROVER_OFFSET_Y = 1.5325;
+const MAST_DEPLOY_START_DIST_M = 1.35;
+const MAST_DEPLOY_RATE = 1.85;
 
 //Escena Three.js de alta fidelidad acoplada en Zero-Copy al motor Rust/WASM con matrixAutoUpdate = false
 export class MarsEdlScene {
@@ -145,15 +156,13 @@ export class MarsEdlScene {
   private readonly terrainZeroOffsetY: number;
 
   private readonly primaryGroup: THREE.Group;
-  private readonly attachedHeatShieldRoot: THREE.Group;
-  private readonly attachedPayloadGroup: THREE.Group;
-  private readonly detachedHeatShieldGroup: THREE.Group;
+  private readonly heatShieldGroup: THREE.Group;
   private readonly parachuteRig: DgbParachuteVisualRig;
   private readonly skycraneGroup: THREE.Group;
-  private readonly stowedRoverUnderSkycrane: THREE.Group;
   private readonly mr80bPlumes: Mr80bPlumeRig;
   private readonly backshellRcsRig: BackshellRcsRig;
   private readonly roverGroup: THREE.Group;
+  private readonly roverModel: RoverStageModel;
   private readonly cableMeshes: THREE.Mesh[];
   private readonly cableGeometry: THREE.CylinderGeometry;
   private readonly bridleMaterial: THREE.MeshStandardMaterial;
@@ -173,6 +182,8 @@ export class MarsEdlScene {
   private fpsFrames = 0;
   private currentFps = 60;
   private lastPhase = -1;
+  private lastSimTime = 0;
+  private mastDeployProgress = 0;
 
   private readonly boundAnimate = (): void => {
     this.animate();
@@ -243,60 +254,22 @@ export class MarsEdlScene {
     this.terrainZeroOffsetY = sampleMarsWorldY(0, 0);
     this.scene.add(this.terrainAsset.group);
 
-    //1. Cápsula primaria Mars 2020 (alineada a Rust BODY: +X = nariz del escudo, -X = mortero)
+    //1. Backshell primario Mars 2020 (alineado a Rust BODY: +X = nariz del escudo, -X = mortero)
     this.primaryGroup = new THREE.Group();
-    this.primaryGroup.name = "PrimaryAeroshell";
+    this.primaryGroup.name = "PrimaryBackshell";
     this.primaryGroup.matrixAutoUpdate = false;
 
     const aeroAlign = new THREE.Group();
     aeroAlign.rotation.z = Math.PI * 0.5;
     aeroAlign.matrixAutoUpdate = false;
 
-    const heatShieldStage = createHeatShield();
-    this.attachedHeatShieldRoot = heatShieldStage.root;
-    this.attachedHeatShieldRoot.position.set(0, heatShieldStage.centerOffset[1], 0);
-    this.attachedHeatShieldRoot.matrixAutoUpdate = false;
-    this.attachedHeatShieldRoot.updateMatrix();
-
     const backshellStage = createBackshell();
     backshellStage.root.position.set(0, 0.81 + backshellStage.centerOffset[1], 0);
     backshellStage.root.matrixAutoUpdate = false;
     backshellStage.root.updateMatrix();
 
-    //Skycrane + Rover estibados dentro del escudo trasero (revelados al eyectar el escudo térmico)
-    this.attachedPayloadGroup = new THREE.Group();
-    this.attachedPayloadGroup.name = "BackshellStowedPayload";
-    this.attachedPayloadGroup.matrixAutoUpdate = false;
-    this.attachedPayloadGroup.visible = false;
-
-    const stowedSkycrane = createSkyCrane();
-    stowedSkycrane.root.position.set(
-      stowedSkycrane.centerOffset[0],
-      1.0 + stowedSkycrane.centerOffset[1],
-      stowedSkycrane.centerOffset[2],
-    );
-    stowedSkycrane.root.matrixAutoUpdate = false;
-    stowedSkycrane.root.updateMatrix();
-
-    const stowedRoverInBackshell = createPerseveranceRover(true);
-    stowedRoverInBackshell.root.position.set(
-      stowedRoverInBackshell.centerOffset[0],
-      0.65 + stowedRoverInBackshell.centerOffset[1],
-      stowedRoverInBackshell.centerOffset[2],
-    );
-    stowedRoverInBackshell.root.matrixAutoUpdate = false;
-    stowedRoverInBackshell.root.updateMatrix();
-
-    this.attachedPayloadGroup.add(stowedSkycrane.root, stowedRoverInBackshell.root);
-    this.attachedPayloadGroup.updateMatrix();
-
     this.backshellRcsRig = new BackshellRcsRig();
-    aeroAlign.add(
-      this.attachedHeatShieldRoot,
-      backshellStage.root,
-      this.attachedPayloadGroup,
-      this.backshellRcsRig.mesh,
-    );
+    aeroAlign.add(backshellStage.root, this.backshellRcsRig.mesh);
     aeroAlign.updateMatrix();
 
     this.plasmaRig = new PlasmaEffectsRig();
@@ -304,30 +277,30 @@ export class MarsEdlScene {
     this.primaryGroup.updateMatrix();
     this.scene.add(this.primaryGroup);
 
-    //2. Escudo térmico independiente tras eyección (slot 1)
-    this.detachedHeatShieldGroup = new THREE.Group();
-    this.detachedHeatShieldGroup.name = "DetachedHeatShield";
-    this.detachedHeatShieldGroup.matrixAutoUpdate = false;
-    this.detachedHeatShieldGroup.visible = false;
+    //2. Instancia única del Escudo Térmico (acoplado a slot 0 antes de eyección, libre en slot 1 después)
+    this.heatShieldGroup = new THREE.Group();
+    this.heatShieldGroup.name = "HeatShieldStage";
+    this.heatShieldGroup.matrixAutoUpdate = false;
+    this.heatShieldGroup.visible = false;
 
-    const detachedAlign = new THREE.Group();
-    detachedAlign.rotation.z = Math.PI * 0.5;
-    detachedAlign.matrixAutoUpdate = false;
-    const detachedModel = createHeatShield();
-    detachedModel.root.position.set(0, detachedModel.centerOffset[1], 0);
-    detachedModel.root.matrixAutoUpdate = false;
-    detachedModel.root.updateMatrix();
-    detachedAlign.add(detachedModel.root);
-    detachedAlign.updateMatrix();
-    this.detachedHeatShieldGroup.add(detachedAlign);
-    this.detachedHeatShieldGroup.updateMatrix();
-    this.scene.add(this.detachedHeatShieldGroup);
+    const heatShieldAlign = new THREE.Group();
+    heatShieldAlign.rotation.z = Math.PI * 0.5;
+    heatShieldAlign.matrixAutoUpdate = false;
+    const heatShieldStage = createHeatShield();
+    heatShieldStage.root.position.set(0, heatShieldStage.centerOffset[1], 0);
+    heatShieldStage.root.matrixAutoUpdate = false;
+    heatShieldStage.root.updateMatrix();
+    heatShieldAlign.add(heatShieldStage.root);
+    heatShieldAlign.updateMatrix();
+    this.heatShieldGroup.add(heatShieldAlign);
+    this.heatShieldGroup.updateMatrix();
+    this.scene.add(this.heatShieldGroup);
 
     //3. Paracaídas supersónico DGB de 21.5 m (80 gajos, 80 líneas, brida triple, inflación y respiración GPU)
     this.parachuteRig = new DgbParachuteVisualRig();
     this.scene.add(this.parachuteRig.root);
 
-    //4. Skycrane (slot 3) + Rover estibado antes de bridas + 8 plumas MR-80B
+    //4. Instancia única del Skycrane (estibado dentro del backshell y luego libre en slot 3) + 8 plumas MR-80B
     this.skycraneGroup = new THREE.Group();
     this.skycraneGroup.name = "SkycraneStage";
     this.skycraneGroup.matrixAutoUpdate = false;
@@ -341,36 +314,25 @@ export class MarsEdlScene {
     skycraneStage.root.matrixAutoUpdate = false;
     skycraneStage.root.updateMatrix();
 
-    const stowedRoverUnderSc = createPerseveranceRover(true);
-    this.stowedRoverUnderSkycrane = stowedRoverUnderSc.root;
-    this.stowedRoverUnderSkycrane.position.set(
-      stowedRoverUnderSc.centerOffset[0],
-      stowedRoverUnderSc.centerOffset[1] + SKYCRANE_VISUAL_OFFSET_Y - 0.35,
-      stowedRoverUnderSc.centerOffset[2],
-    );
-    this.stowedRoverUnderSkycrane.matrixAutoUpdate = false;
-    this.stowedRoverUnderSkycrane.visible = false;
-    this.stowedRoverUnderSkycrane.updateMatrix();
-
     this.mr80bPlumes = new Mr80bPlumeRig(SKYCRANE_VISUAL_OFFSET_Y);
-    this.skycraneGroup.add(skycraneStage.root, this.stowedRoverUnderSkycrane, this.mr80bPlumes.mesh);
+    this.skycraneGroup.add(skycraneStage.root, this.mr80bPlumes.mesh);
     this.skycraneGroup.updateMatrix();
     this.scene.add(this.skycraneGroup);
 
-    //5. Rover Perseverance con ruedas desplegadas (slot 4)
+    //5. Instancia única del Rover Perseverance (idéntica dentro del backshell, bajo Skycrane y en superficie)
     this.roverGroup = new THREE.Group();
     this.roverGroup.name = "PerseveranceRover";
     this.roverGroup.matrixAutoUpdate = false;
     this.roverGroup.visible = false;
-    const roverStage = createPerseveranceRover(false);
-    roverStage.root.position.set(
-      roverStage.centerOffset[0],
-      roverStage.centerOffset[1] + ROVER_VISUAL_OFFSET_Y,
-      roverStage.centerOffset[2],
+    this.roverModel = createPerseveranceRover(true);
+    this.roverModel.root.position.set(
+      this.roverModel.centerOffset[0],
+      this.roverModel.centerOffset[1] + ROVER_VISUAL_OFFSET_Y,
+      this.roverModel.centerOffset[2],
     );
-    roverStage.root.matrixAutoUpdate = false;
-    roverStage.root.updateMatrix();
-    this.roverGroup.add(roverStage.root);
+    this.roverModel.root.matrixAutoUpdate = false;
+    this.roverModel.root.updateMatrix();
+    this.roverGroup.add(this.roverModel.root);
     this.roverGroup.updateMatrix();
     this.scene.add(this.roverGroup);
 
@@ -482,6 +444,9 @@ export class MarsEdlScene {
     this.runtime.resetMars2020Entry(DEFAULT_ENTRY_SEED);
     this.hud.highlightSpeed(1);
     this.lastPhase = -1;
+    this.lastSimTime = 0;
+    this.mastDeployProgress = 0;
+    this.roverModel.setMastDeployProgress(0);
 
     this.controls.target.set(0, 0, 0);
     this.camera.position.set(9.5, 6.2, 10.5);
@@ -499,6 +464,9 @@ export class MarsEdlScene {
     this.runtime.resetSkycraneLanding(DEFAULT_SKYCRANE_SEED);
     this.hud.highlightSpeed(1);
     this.lastPhase = -1;
+    this.lastSimTime = 0;
+    this.mastDeployProgress = 0;
+    this.roverModel.setMastDeployProgress(0);
 
     this.controls.target.set(0, -1.5, 0);
     this.camera.position.set(14.0, 5.5, 16.0);
@@ -520,6 +488,9 @@ export class MarsEdlScene {
     this.runtime.setTimeScale(1);
     this.hud.highlightSpeed(1);
     this.lastPhase = -1;
+    this.lastSimTime = 0;
+    this.mastDeployProgress = 0;
+    this.roverModel.setMastDeployProgress(0);
 
     this.controls.target.set(0, 0, 0);
     this.camera.position.set(14.0, 6.5, 16.0);
@@ -621,19 +592,22 @@ export class MarsEdlScene {
       this.lastPhase = phase;
     }
 
-    //1. Cápsula primaria + escudo térmico acoplado + carga interna estibada + plasma volumétrico
+    //1. Backshell primario + plasma volumétrico + propulsores DRCS
+    const simTime = tel[TEL_SIM_TIME_S] ?? 0;
+    const simDt = simTime >= this.lastSimTime ? Math.min(0.25, simTime - this.lastSimTime) : 0;
+    this.lastSimTime = simTime;
+
     this.primaryGroup.visible = primaryActive;
     if (primaryActive) {
-      this.runtime.readBodyTransform(BODY_SLOT_PRIMARY, SCRATCH_POS, SCRATCH_QUAT);
-      this.primaryGroup.position.set(SCRATCH_POS.x - tx, SCRATCH_POS.y - ty, SCRATCH_POS.z - tz);
-      this.primaryGroup.quaternion.copy(SCRATCH_QUAT);
+      this.runtime.readBodyTransform(BODY_SLOT_PRIMARY, SCRATCH_PRIM_POS, SCRATCH_PRIM_QUAT);
+      SCRATCH_PRIM_POS.set(SCRATCH_PRIM_POS.x - tx, SCRATCH_PRIM_POS.y - ty, SCRATCH_PRIM_POS.z - tz);
+      this.primaryGroup.position.copy(SCRATCH_PRIM_POS);
+      this.primaryGroup.quaternion.copy(SCRATCH_PRIM_QUAT);
       this.primaryGroup.updateMatrix();
-      this.attachedHeatShieldRoot.visible = !hsActive;
-      this.attachedPayloadGroup.visible = hsActive && !skycraneActive;
 
       if (!skycraneActive) {
         //Rota dirección de velocidad LOCAL al marco BODY para orientar bow shock e incandescencia
-        SCRATCH_INV_QUAT.copy(SCRATCH_QUAT).invert();
+        SCRATCH_INV_QUAT.copy(SCRATCH_PRIM_QUAT).invert();
         SCRATCH_FLOW_DIR.set(
           tel[TEL_VEL_DIR_X] ?? 1,
           tel[TEL_VEL_DIR_Y] ?? 0,
@@ -662,17 +636,21 @@ export class MarsEdlScene {
       this.backshellRcsRig.update(dtSeconds, this.runtime.rcsThrusters, false);
     }
 
-    //2. Escudo térmico eyectado
-    this.detachedHeatShieldGroup.visible = hsActive;
+    //2. Instancia única del Escudo Térmico (acoplado a primaryGroup o libre en slot 1)
+    this.heatShieldGroup.visible = hsActive || primaryActive;
     if (hsActive) {
       this.runtime.readBodyTransform(BODY_SLOT_HEATSHIELD, SCRATCH_POS, SCRATCH_QUAT);
-      this.detachedHeatShieldGroup.position.set(
+      this.heatShieldGroup.position.set(
         SCRATCH_POS.x - tx,
         SCRATCH_POS.y - ty,
         SCRATCH_POS.z - tz,
       );
-      this.detachedHeatShieldGroup.quaternion.copy(SCRATCH_QUAT);
-      this.detachedHeatShieldGroup.updateMatrix();
+      this.heatShieldGroup.quaternion.copy(SCRATCH_QUAT);
+      this.heatShieldGroup.updateMatrix();
+    } else if (primaryActive) {
+      this.heatShieldGroup.position.copy(SCRATCH_PRIM_POS);
+      this.heatShieldGroup.quaternion.copy(SCRATCH_PRIM_QUAT);
+      this.heatShieldGroup.updateMatrix();
     }
 
     //3. Paracaídas DGB de 80 gajos, bolsa de despliegue, brida triple y 80 líneas de suspensión
@@ -715,9 +693,9 @@ export class MarsEdlScene {
       );
     }
 
-    //4. Skycrane + Rover estibado hasta suelta de bridas + 8 plumas MR-80B
-    this.skycraneGroup.visible = skycraneActive;
-    this.stowedRoverUnderSkycrane.visible = skycraneActive && !roverActive;
+    //4. Instancia única del Skycrane (estibado dentro del backshell antes de separar, o en slot 3) + 8 plumas MR-80B
+    const skycraneStowedInBackshell = primaryActive && !skycraneActive;
+    this.skycraneGroup.visible = skycraneActive || skycraneStowedInBackshell;
     if (skycraneActive) {
       this.runtime.readBodyTransform(BODY_SLOT_SKYCRANE, SCRATCH_SC_POS, SCRATCH_SC_QUAT);
       SCRATCH_SC_POS.set(SCRATCH_SC_POS.x - tx, SCRATCH_SC_POS.y - ty, SCRATCH_SC_POS.z - tz);
@@ -728,23 +706,58 @@ export class MarsEdlScene {
       const thrust = tel[TEL_TOTAL_THRUST_N] ?? 0;
       const throttleRatio = Math.max(0, Math.min(1.25, thrust / MR80B_MAX_CLUSTER_THRUST_N));
       this.mr80bPlumes.update(dtSeconds, this.runtime.commandedThrottle, throttleRatio, true);
+    } else if (skycraneStowedInBackshell) {
+      SCRATCH_SC_QUAT.copy(SCRATCH_PRIM_QUAT).multiply(MOUNT_QUAT);
+      SCRATCH_MOUNT_OFFSET.set(0, BACKSHELL_SKYCRANE_OFFSET_Y, 0).applyQuaternion(SCRATCH_SC_QUAT);
+      SCRATCH_SC_POS.copy(SCRATCH_PRIM_POS).add(SCRATCH_MOUNT_OFFSET);
+      this.skycraneGroup.position.copy(SCRATCH_SC_POS);
+      this.skycraneGroup.quaternion.copy(SCRATCH_SC_QUAT);
+      this.skycraneGroup.updateMatrix();
+      this.mr80bPlumes.update(dtSeconds, this.runtime.commandedThrottle, 0, false);
     } else {
       this.mr80bPlumes.update(dtSeconds, this.runtime.commandedThrottle, 0, false);
     }
 
-    //5. Rover Perseverance
-    this.roverGroup.visible = roverActive;
+    //5. Instancia única del Rover Perseverance (dentro del backshell, bajo Skycrane y desplegando mástil como en estudio)
+    const gnc = this.runtime.gncState;
+    const showCables = skycraneActive && roverActive && (gnc[GNC_BRIDLES_ACTIVE] ?? 0) > 0.5;
+    const roverStowedInBackshell = primaryActive && !skycraneActive && !roverActive;
+    this.roverGroup.visible = roverActive || roverStowedInBackshell;
     if (roverActive) {
       this.runtime.readBodyTransform(BODY_SLOT_ROVER, SCRATCH_ROV_POS, SCRATCH_ROV_QUAT);
       SCRATCH_ROV_POS.set(SCRATCH_ROV_POS.x - tx, SCRATCH_ROV_POS.y - ty, SCRATCH_ROV_POS.z - tz);
       this.roverGroup.position.copy(SCRATCH_ROV_POS);
       this.roverGroup.quaternion.copy(SCRATCH_ROV_QUAT);
       this.roverGroup.updateMatrix();
+
+      const scToRovDist = skycraneActive ? SCRATCH_SC_POS.distanceTo(SCRATCH_ROV_POS) : 0;
+      const shouldDeployMast =
+        (showCables && scToRovDist >= MAST_DEPLOY_START_DIST_M) ||
+        phase >= EDL_PHASE_TOUCHDOWN ||
+        !skycraneActive;
+      if (shouldDeployMast) {
+        if (this.mastDeployProgress < 1 && simDt > 0) {
+          this.mastDeployProgress = Math.min(1, this.mastDeployProgress + MAST_DEPLOY_RATE * simDt);
+          this.roverModel.setMastDeployProgress(this.mastDeployProgress);
+        }
+      } else if (this.mastDeployProgress !== 0) {
+        this.mastDeployProgress = 0;
+        this.roverModel.setMastDeployProgress(0);
+      }
+    } else if (roverStowedInBackshell) {
+      SCRATCH_ROV_QUAT.copy(SCRATCH_PRIM_QUAT).multiply(MOUNT_QUAT);
+      SCRATCH_MOUNT_OFFSET.set(0, BACKSHELL_ROVER_OFFSET_Y, 0).applyQuaternion(SCRATCH_ROV_QUAT);
+      SCRATCH_ROV_POS.copy(SCRATCH_PRIM_POS).add(SCRATCH_MOUNT_OFFSET);
+      this.roverGroup.position.copy(SCRATCH_ROV_POS);
+      this.roverGroup.quaternion.copy(SCRATCH_ROV_QUAT);
+      this.roverGroup.updateMatrix();
+      if (this.mastDeployProgress !== 0) {
+        this.mastDeployProgress = 0;
+        this.roverModel.setMastDeployProgress(0);
+      }
     }
 
     //6. Cables cilíndricos 3D de estudio guiados estrictamente por poses reales de Rapier (cero trucos)
-    const gnc = this.runtime.gncState;
-    const showCables = skycraneActive && roverActive && (gnc[GNC_BRIDLES_ACTIVE] ?? 0) > 0.5;
     for (let i = 0; i < STUDIO_CABLE_COUNT; i = (i + 1) | 0) {
       const mesh = this.cableMeshes[i];
       if (mesh === undefined) {

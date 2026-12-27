@@ -17,8 +17,9 @@ use crate::mass::steiner::SubMass;
 use crate::mass::MassPropertiesManager;
 use crate::math::frames::{QuatBodyToLocal, Vec3Body, Vec3Local};
 use crate::physics::collisions::{
-    build_compound_vehicle_collider, ColliderValidationError, GROUP_DEBRIS, GROUP_PAYLOAD,
-    GROUP_STAGE_0, GROUP_STAGE_1, GROUP_STAGE_2, GROUP_TERRAIN,
+    build_compound_vehicle_collider, stage_mutual_groups, vehicle_interaction_groups,
+    ColliderValidationError, DEFAULT_GUARD_MAX_S, DEFAULT_GUARD_MIN_S, GROUP_DEBRIS, GROUP_PAYLOAD,
+    GROUP_STAGE_0, GROUP_STAGE_1, GROUP_STAGE_2,
 };
 use crate::physics::{
     AeroBodySpawnConfig, AeroJettisonSpec, BallastGroupSpec, ParachuteDeploySpec,
@@ -30,7 +31,11 @@ use crate::planet::{
 use crate::propulsion::blowdown::{
     PolytropicTank, PropellantTankBank, PROPELLANT_TANK_COUNT,
 };
-use crate::propulsion::tethers::TetherSpec;
+use crate::propulsion::tethers::{
+    TetherCollisionConfig, TetherSpec, DEFAULT_TETHER_CONTACT_DAMPING_N_S_M,
+    DEFAULT_TETHER_CONTACT_STIFFNESS_N_M, DEFAULT_TETHER_FRICTION_COEFF, DEFAULT_TETHER_RADIUS_M,
+    DEFAULT_TETHER_SUB_SEGMENTS, MAX_TETHER_SUB_SEGMENTS,
+};
 use crate::propulsion::{
     AuxThrusterSpec, MainEngineSpec, PropulsionConfig, PropulsionSystem, TorqueRcs,
     MAX_AUX_THRUSTERS, MAX_MAIN_ENGINES,
@@ -59,6 +64,7 @@ pub enum BlueprintError {
     InvalidMaterialIndex(usize),
     InvalidCmqCurve,
     InvalidCollider(ColliderValidationError),
+    InvalidSeparation(String),
     InvalidPropulsionLayout(String),
     InvalidTetherLayout(String),
     InvalidPlanetConfig(String),
@@ -86,6 +92,9 @@ impl core::fmt::Display for BlueprintError {
             }
             Self::InvalidCmqCurve => write!(f, "curva C_mq(M) inválida en VehicleBlueprint"),
             Self::InvalidCollider(err) => write!(f, "colisionador compuesto inválido: {err:?}"),
+            Self::InvalidSeparation(msg) => {
+                write!(f, "configuración de separación inválida: {msg}")
+            }
             Self::InvalidPropulsionLayout(msg) => {
                 write!(f, "configuración de propulsión inválida: {msg}")
             }
@@ -250,6 +259,16 @@ pub enum ColliderPrimitiveShape {
 impl CompoundColliderBlueprint {
     //Construye el ColliderBuilder::compound con .density(0.0) y validación estricta sin TriMesh
     pub fn build_collider(&self, groups: InteractionGroups) -> Result<ColliderBuilder, BlueprintError> {
+        self.build_collider_with_material(groups, self.friction, self.restitution)
+    }
+
+    //Construye el ColliderBuilder::compound permitiendo sobrescribir fricción y restitución desde `collision`
+    pub fn build_collider_with_material(
+        &self,
+        groups: InteractionGroups,
+        friction: f64,
+        restitution: f64,
+    ) -> Result<ColliderBuilder, BlueprintError> {
         let mut parts: Vec<(Pose, SharedShape)> = Vec::with_capacity(self.primitives.len());
         for prim in &self.primitives {
             let pose = pose_from_pos_euler(prim.position_m, prim.rotation_rad);
@@ -296,9 +315,34 @@ impl CompoundColliderBlueprint {
             parts.push((pose, shared));
         }
 
-        build_compound_vehicle_collider(parts, groups, self.friction, self.restitution)
+        build_compound_vehicle_collider(parts, groups, friction, restitution)
             .map_err(BlueprintError::InvalidCollider)
     }
+}
+
+//Configuración declarativa de colisión por etapa leída directamente desde JSON
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StageCollisionBlueprint {
+    pub memberships: u32,
+    pub filter: u32,
+    #[serde(default = "default_true")]
+    pub ccd_enabled: bool,
+    #[serde(default)]
+    pub restitution: Option<f64>,
+    #[serde(default)]
+    pub friction: Option<f64>,
+}
+
+//Descriptor declarativo de separación entre etapas y ventana híbrida de guarda
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SeparationBlueprint {
+    pub pyro_bit: u32,
+    pub parent_stage_id: u32,
+    pub child_stage_id: u32,
+    #[serde(default = "default_guard_min_s")]
+    pub guard_min_s: f64,
+    #[serde(default = "default_guard_max_s")]
+    pub guard_max_s: f64,
 }
 
 //Material térmico superficial del plano de vehículo
@@ -548,6 +592,13 @@ impl ParachuteBlueprint {
             bridle_damp_coeff: self.bridle_damp_coeff,
             bridle_damp_max_n_m_s: self.bridle_damp_max_n_m_s,
             bridle_damp_ref_inertia: self.bridle_damp_ref_inertia,
+            collision_groups: stage_mutual_groups(GROUP_STAGE_2),
+            ccd_enabled: true,
+            friction: 0.5,
+            restitution: 0.0,
+            guard_min_s: DEFAULT_GUARD_MIN_S,
+            guard_max_s: DEFAULT_GUARD_MAX_S,
+            riser_collision: TetherCollisionConfig::disabled(),
         }
     }
 }
@@ -873,31 +924,130 @@ impl PoweredStageBlueprint {
                 self.default_escape_dir[2],
             ),
             default_descent_vy_m_s: self.default_descent_vy_m_s,
+            collision_groups: stage_mutual_groups(GROUP_STAGE_1),
+            ccd_enabled: true,
+            friction: 0.5,
+            restitution: 0.05,
+            guard_min_s: DEFAULT_GUARD_MIN_S,
+            guard_max_s: DEFAULT_GUARD_MAX_S,
         })
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TetherBlueprint {
+    #[serde(default)]
+    pub tether_id: Option<u32>,
+    #[serde(default)]
+    pub body_a_stage_id: Option<u32>,
+    #[serde(default)]
+    pub body_b_stage_id: Option<u32>,
+    #[serde(default)]
     pub anchor_a_body: [f64; 3],
+    #[serde(default)]
     pub anchor_b_body: [f64; 3],
+    #[serde(default = "default_tether_len_m")]
     pub initial_rest_len_m: f64,
+    #[serde(default = "default_tether_len_m")]
     pub max_len_m: f64,
+    #[serde(default)]
     pub reel_rate_m_s: f64,
+    #[serde(default = "default_tether_stiffness")]
     pub stiffness_n_m: f64,
+    #[serde(default = "default_tether_damping")]
     pub damping_n_s_m: f64,
+    #[serde(default = "default_tether_max_tension")]
     pub max_tension_n: f64,
     #[serde(default = "default_tether_pyro_mask")]
     pub pyro_group_mask: u32,
+    #[serde(default)]
+    pub collision_enabled: bool,
+    #[serde(default = "default_tether_sub_segments")]
+    pub sub_segments: u8,
+    #[serde(default = "default_tether_radius_m")]
+    pub radius_m: f64,
+    #[serde(default = "default_tether_contact_stiffness")]
+    pub contact_stiffness_n_m: f64,
+    #[serde(default = "default_tether_contact_damping")]
+    pub contact_damping_n_s_m: f64,
+    #[serde(default = "default_tether_friction")]
+    pub friction_coeff: f64,
+    #[serde(default)]
+    pub break_tension_n: Option<f64>,
+    #[serde(default)]
+    pub shear_break_force_n: Option<f64>,
+    #[serde(default)]
+    pub melt_temp_k: Option<f64>,
 }
 
 impl TetherBlueprint {
+    #[inline]
+    pub fn to_collision_config(&self) -> TetherCollisionConfig {
+        TetherCollisionConfig {
+            collision_enabled: self.collision_enabled,
+            sub_segments: self.sub_segments.clamp(1, MAX_TETHER_SUB_SEGMENTS),
+            radius_m: self.radius_m.max(1e-3),
+            contact_stiffness_n_m: self.contact_stiffness_n_m.max(0.0),
+            contact_damping_n_s_m: self.contact_damping_n_s_m.max(0.0),
+            friction_coeff: self.friction_coeff.max(0.0),
+            shear_break_force_n: self.shear_break_force_n.unwrap_or(0.0).max(0.0),
+            melt_temp_k: self
+                .melt_temp_k
+                .filter(|&t| t.is_finite() && t > 0.0)
+                .unwrap_or(f64::INFINITY),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), BlueprintError> {
+        if self.sub_segments == 0 || self.sub_segments > MAX_TETHER_SUB_SEGMENTS {
+            return Err(BlueprintError::InvalidTetherLayout(format!(
+                "sub_segments fuera de rango 1..={MAX_TETHER_SUB_SEGMENTS}: {}",
+                self.sub_segments
+            )));
+        }
+        if !self.radius_m.is_finite() || self.radius_m <= 0.0 {
+            return Err(BlueprintError::InvalidTetherLayout(
+                "radius_m debe ser finito y positivo".to_string(),
+            ));
+        }
+        if !self.contact_stiffness_n_m.is_finite()
+            || self.contact_stiffness_n_m < 0.0
+            || !self.contact_damping_n_s_m.is_finite()
+            || self.contact_damping_n_s_m < 0.0
+            || !self.friction_coeff.is_finite()
+            || self.friction_coeff < 0.0
+        {
+            return Err(BlueprintError::InvalidTetherLayout(
+                "parámetros de contacto del cable deben ser finitos y >= 0".to_string(),
+            ));
+        }
+        if let Some(sb) = self.shear_break_force_n {
+            if !sb.is_finite() || sb < 0.0 {
+                return Err(BlueprintError::InvalidTetherLayout(
+                    "shear_break_force_n debe ser finito y >= 0".to_string(),
+                ));
+            }
+        }
+        if let Some(mt) = self.melt_temp_k {
+            if !mt.is_finite() || mt <= 0.0 {
+                return Err(BlueprintError::InvalidTetherLayout(
+                    "melt_temp_k debe ser finito y > 0".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[inline]
     pub fn to_spec(&self, rest_len_override_m: Option<f64>) -> TetherSpec {
         let max_len = self.max_len_m.max(0.1);
         let rest_len = rest_len_override_m
             .unwrap_or(self.initial_rest_len_m)
             .clamp(0.1, max_len);
+        let break_tension = self
+            .break_tension_n
+            .unwrap_or(self.max_tension_n)
+            .max(1.0);
         TetherSpec {
             anchor_a_body: Vec3Body::new(
                 self.anchor_a_body[0],
@@ -914,9 +1064,11 @@ impl TetherBlueprint {
             reel_rate: self.reel_rate_m_s.max(0.0),
             stiffness: self.stiffness_n_m.max(1.0),
             damping: self.damping_n_s_m.max(0.0),
-            max_tension_n: self.max_tension_n.max(1.0),
+            max_tension_n: break_tension,
             pyro_group_mask: self.pyro_group_mask,
+            ..TetherSpec::inactive()
         }
+        .with_collision(self.to_collision_config())
     }
 }
 
@@ -1079,7 +1231,12 @@ impl SuspendedVehicleBlueprint {
 pub struct VehicleStageBlueprint {
     pub id: String,
     pub body_slot: u32,
+    #[serde(default)]
+    pub stage_id: Option<u32>,
+    #[serde(default = "default_collision_group_name")]
     pub collision_group: String,
+    #[serde(default)]
+    pub collision: Option<StageCollisionBlueprint>,
     pub geometry: GeometrySource,
     pub collider: CompoundColliderBlueprint,
     #[serde(default)]
@@ -1102,6 +1259,11 @@ pub struct VehicleStageBlueprint {
 
 impl VehicleStageBlueprint {
     #[inline]
+    pub fn effective_stage_id(&self) -> u32 {
+        self.stage_id.unwrap_or(self.body_slot)
+    }
+
+    #[inline]
     pub fn collision_group_bits(&self) -> Group {
         match self.collision_group.as_str() {
             "stage_0" => GROUP_STAGE_0,
@@ -1113,13 +1275,43 @@ impl VehicleStageBlueprint {
         }
     }
 
+    //Resuelve memberships y filter desde la sección `collision` o colisión mutua completa por defecto
     #[inline]
-    pub fn default_terrain_interaction_groups(&self) -> InteractionGroups {
-        InteractionGroups::new(
-            self.collision_group_bits(),
-            GROUP_TERRAIN,
-            InteractionTestMode::And,
-        )
+    pub fn interaction_groups(&self) -> InteractionGroups {
+        if let Some(col) = self.collision {
+            vehicle_interaction_groups(
+                Group::from_bits_truncate(col.memberships),
+                Group::from_bits_truncate(col.filter),
+            )
+        } else {
+            stage_mutual_groups(self.collision_group_bits())
+        }
+    }
+
+    #[inline]
+    pub fn ccd_enabled(&self) -> bool {
+        self.collision.map_or(true, |c| c.ccd_enabled)
+    }
+
+    #[inline]
+    pub fn effective_friction(&self) -> f64 {
+        self.collision
+            .and_then(|c| c.friction)
+            .unwrap_or(self.collider.friction)
+            .max(0.0)
+    }
+
+    #[inline]
+    pub fn effective_restitution(&self) -> f64 {
+        self.collision
+            .and_then(|c| c.restitution)
+            .unwrap_or(self.collider.restitution)
+            .clamp(0.0, 1.0)
+    }
+
+    //Construye el colisionador compuesto Rapier usando los grupos, fricción y restitución declarados
+    pub fn build_stage_collider(&self) -> Result<ColliderBuilder, BlueprintError> {
+        self.build_compound_collider(self.interaction_groups())
     }
 
     //Construye el colisionador compuesto Rapier de la etapa verificando soporte de GeometrySource
@@ -1128,7 +1320,11 @@ impl VehicleStageBlueprint {
         groups: InteractionGroups,
     ) -> Result<ColliderBuilder, BlueprintError> {
         let _ = self.geometry.ensure_supported()?;
-        self.collider.build_collider(groups)
+        self.collider.build_collider_with_material(
+            groups,
+            self.effective_friction(),
+            self.effective_restitution(),
+        )
     }
 
     //Genera la malla aerodinámica analítica SoA de la etapa desde AeroShape
@@ -1174,6 +1370,10 @@ pub struct VehicleBlueprint {
     pub display_name: String,
     pub thermal_materials: Vec<ThermalMaterialBlueprint>,
     pub stages: Vec<VehicleStageBlueprint>,
+    #[serde(default)]
+    pub separations: Vec<SeparationBlueprint>,
+    #[serde(default)]
+    pub tethers: Vec<TetherBlueprint>,
 }
 
 impl VehicleBlueprint {
@@ -1201,6 +1401,27 @@ impl VehicleBlueprint {
         }
         for stage in &self.stages {
             let _ = stage.geometry.ensure_supported()?;
+            if let Some(col) = stage.collision {
+                if col.memberships == 0 || col.filter == 0 {
+                    return Err(BlueprintError::InvalidCollider(
+                        ColliderValidationError::EmptyCollisionGroups,
+                    ));
+                }
+                if let Some(f) = col.friction {
+                    if !f.is_finite() || f < 0.0 {
+                        return Err(BlueprintError::InvalidSeparation(
+                            "friction debe ser finito y >= 0".to_string(),
+                        ));
+                    }
+                }
+                if let Some(r) = col.restitution {
+                    if !r.is_finite() || !(0.0..=1.0).contains(&r) {
+                        return Err(BlueprintError::InvalidSeparation(
+                            "restitution debe estar en [0, 1]".to_string(),
+                        ));
+                    }
+                }
+            }
             if let Some(aero) = &stage.aero {
                 if aero.thermal_material_index >= self.thermal_materials.len() {
                     return Err(BlueprintError::InvalidMaterialIndex(
@@ -1214,6 +1435,26 @@ impl VehicleBlueprint {
                         jet.thermal_material_index,
                     ));
                 }
+            }
+            if let Some(sv) = &stage.suspended_vehicle {
+                for tether in &sv.tethers {
+                    tether.validate()?;
+                }
+            }
+        }
+        for tether in &self.tethers {
+            tether.validate()?;
+        }
+        for sep in &self.separations {
+            if !sep.guard_min_s.is_finite()
+                || sep.guard_min_s < 0.0
+                || !sep.guard_max_s.is_finite()
+                || sep.guard_max_s < sep.guard_min_s
+            {
+                return Err(BlueprintError::InvalidSeparation(format!(
+                    "ventana de guarda inválida en pyro_bit {}: [{}, {}]",
+                    sep.pyro_bit, sep.guard_min_s, sep.guard_max_s
+                )));
             }
         }
         Ok(())
@@ -1235,6 +1476,41 @@ impl VehicleBlueprint {
     #[inline]
     pub fn stage_by_slot(&self, body_slot: u32) -> Option<&VehicleStageBlueprint> {
         self.stages.iter().find(|s| s.body_slot == body_slot)
+    }
+
+    #[inline]
+    pub fn stage_by_stage_id(&self, stage_id: u32) -> Option<&VehicleStageBlueprint> {
+        self.stages
+            .iter()
+            .find(|s| s.effective_stage_id() == stage_id)
+    }
+
+    //Busca la definición de separación declarada por canal pirotécnico y opcionalmente por etapa hija
+    #[inline]
+    pub fn separation_for_pyro(
+        &self,
+        pyro_bit: u32,
+        child_stage_id: Option<u32>,
+    ) -> Option<&SeparationBlueprint> {
+        if let Some(cid) = child_stage_id {
+            if let Some(exact) = self
+                .separations
+                .iter()
+                .find(|s| s.pyro_bit == pyro_bit && s.child_stage_id == cid)
+            {
+                return Some(exact);
+            }
+        }
+        self.separations.iter().find(|s| s.pyro_bit == pyro_bit)
+    }
+
+    //Devuelve la ventana `(guard_min_s, guard_max_s)` configurada en JSON o los valores por defecto
+    #[inline]
+    pub fn separation_guard_window(&self, pyro_bit: u32, child_stage_id: Option<u32>) -> (f64, f64) {
+        self.separation_for_pyro(pyro_bit, child_stage_id)
+            .map_or((DEFAULT_GUARD_MIN_S, DEFAULT_GUARD_MAX_S), |s| {
+                (s.guard_min_s.max(0.0), s.guard_max_s.max(s.guard_min_s.max(0.0)))
+            })
     }
 
     #[inline]
@@ -1260,6 +1536,99 @@ impl VehicleBlueprint {
             .ok_or(BlueprintError::MissingSection("suspended_vehicle"))
     }
 
+    //Construye la especificación de paracaídas combinando su etapa de colisión y ventana de guarda JSON
+    pub fn build_parachute_deploy_spec(&self) -> Result<ParachuteDeploySpec, BlueprintError> {
+        let primary = self.primary_stage()?;
+        let chute = primary
+            .parachute
+            .as_ref()
+            .ok_or(BlueprintError::MissingSection("parachute"))?;
+        let mut spec = chute.build_deploy_spec();
+        let sep = self.separation_for_pyro(2, None);
+        let canopy_stage = sep
+            .and_then(|s| self.stage_by_stage_id(s.child_stage_id))
+            .or_else(|| self.stages.iter().find(|s| s.collision_group == "stage_2"));
+        if let Some(st) = canopy_stage {
+            spec.collision_groups = st.interaction_groups();
+            spec.ccd_enabled = st.ccd_enabled();
+            spec.friction = st.effective_friction();
+            spec.restitution = st.effective_restitution();
+        }
+        let (g_min, g_max) = self.separation_guard_window(
+            2,
+            canopy_stage.map(VehicleStageBlueprint::effective_stage_id),
+        );
+        spec.guard_min_s = g_min;
+        spec.guard_max_s = g_max;
+        if let Some(canopy_id) = canopy_stage.map(VehicleStageBlueprint::effective_stage_id) {
+            let primary_id = primary.effective_stage_id();
+            if let Some(tb) = self.tether_for_stages(primary_id, canopy_id) {
+                spec.riser_collision = tb.to_collision_config();
+            }
+        }
+        Ok(spec)
+    }
+
+    //Busca una declaración de cable en `tethers` que conecte el par de etapas `(stage_a, stage_b)`
+    #[inline]
+    pub fn tether_for_stages(&self, stage_a: u32, stage_b: u32) -> Option<&TetherBlueprint> {
+        self.tethers.iter().find(|t| {
+            matches!(
+                (t.body_a_stage_id, t.body_b_stage_id),
+                (Some(a), Some(b)) if (a == stage_a && b == stage_b) || (a == stage_b && b == stage_a)
+            )
+        })
+    }
+
+    //Construye la especificación de etapa propulsada leyendo colisión y guarda desde JSON
+    pub fn build_powered_stage_spec(
+        &self,
+        propellant_override_kg: Option<f64>,
+    ) -> Result<PoweredStageSpec, BlueprintError> {
+        let stage = self
+            .stages
+            .iter()
+            .find(|s| s.powered_stage.is_some())
+            .ok_or(BlueprintError::MissingSection("powered_stage"))?;
+        let powered = stage
+            .powered_stage
+            .as_ref()
+            .ok_or(BlueprintError::MissingSection("powered_stage"))?;
+        let mut spec = powered.build_stage_spec(propellant_override_kg)?;
+        spec.collision_groups = stage.interaction_groups();
+        spec.ccd_enabled = stage.ccd_enabled();
+        spec.friction = stage.effective_friction();
+        spec.restitution = stage.effective_restitution();
+        let (g_min, g_max) =
+            self.separation_guard_window(4, Some(stage.effective_stage_id()));
+        spec.guard_min_s = g_min;
+        spec.guard_max_s = g_max;
+        Ok(spec)
+    }
+
+    //Construye la especificación de vehículo suspendido leyendo colisión y guarda desde JSON
+    pub fn build_suspended_vehicle_spec(&self) -> Result<SuspendedVehicleSpec, BlueprintError> {
+        let stage = self
+            .stages
+            .iter()
+            .find(|s| s.suspended_vehicle.is_some())
+            .ok_or(BlueprintError::MissingSection("suspended_vehicle"))?;
+        let suspended = stage
+            .suspended_vehicle
+            .as_ref()
+            .ok_or(BlueprintError::MissingSection("suspended_vehicle"))?;
+        let (g_min, g_max) =
+            self.separation_guard_window(5, Some(stage.effective_stage_id()));
+        Ok(suspended.build_spec()?.with_collision_and_guard(
+            stage.interaction_groups(),
+            stage.ccd_enabled(),
+            stage.effective_friction(),
+            stage.effective_restitution(),
+            g_min,
+            g_max,
+        ))
+    }
+
     pub fn build_aero_jettison_spec(&self) -> Result<AeroJettisonSpec, BlueprintError> {
         let primary = self.primary_stage()?;
         let jet = primary
@@ -1271,6 +1640,29 @@ impl VehicleBlueprint {
             jet.jettison_cg_body[0],
             jet.jettison_cg_body[1],
             jet.jettison_cg_body[2],
+        );
+        let sep = self.separation_for_pyro(3, None);
+        let child_stage = sep
+            .and_then(|s| self.stage_by_stage_id(s.child_stage_id))
+            .or_else(|| self.stage_by_slot(1))
+            .or_else(|| self.stages.iter().find(|s| s.collision_group == "debris"));
+        let (collider_shape, collision_groups, ccd_enabled, friction, restitution) =
+            match child_stage {
+                Some(st) => {
+                    let built = st.build_stage_collider()?.build();
+                    (
+                        Some(built.shared_shape().clone()),
+                        st.interaction_groups(),
+                        st.ccd_enabled(),
+                        st.effective_friction(),
+                        st.effective_restitution(),
+                    )
+                }
+                None => (None, stage_mutual_groups(GROUP_DEBRIS), true, 0.65, 0.08),
+            };
+        let (guard_min_s, guard_max_s) = self.separation_guard_window(
+            3,
+            child_stage.map(VehicleStageBlueprint::effective_stage_id),
         );
         Ok(AeroJettisonSpec {
             submass_slot: jet.submass_slot,
@@ -1292,7 +1684,26 @@ impl VehicleBlueprint {
             r_nose_m: jet.r_nose_m.max(MIN_BLUEPRINT_DIM_M),
             damping: PitchDampingModel::zero(),
             thermal_material: mat.to_thermal_material(),
+            collider_shape,
+            collision_groups,
+            ccd_enabled,
+            friction,
+            restitution,
+            guard_min_s,
+            guard_max_s,
         })
+    }
+
+    //Resuelve los grupos de colisión de fragmentos prealocados desde la etapa de escombros del JSON
+    #[inline]
+    fn fragment_interaction_groups(&self) -> InteractionGroups {
+        self.stages
+            .iter()
+            .find(|s| s.collision_group == "debris")
+            .map_or_else(
+                || stage_mutual_groups(GROUP_DEBRIS),
+                VehicleStageBlueprint::interaction_groups,
+            )
     }
 
     //Prepara una PhysicsSimulation completamente poblada a partir del VehicleBlueprint
@@ -1310,22 +1721,28 @@ impl VehicleBlueprint {
         }
         for group in &primary.ballast_groups {
             match group.group_id.as_str() {
-                "A" | "a" => sim.set_ballast_group_a(group.to_spec()),
-                "B" | "b" => sim.set_ballast_group_b(group.to_spec()),
+                "A" | "a" => {
+                    let (g_min, g_max) = self.separation_guard_window(0, None);
+                    sim.set_ballast_group_a(group.to_spec().with_guard_window(g_min, g_max));
+                }
+                "B" | "b" => {
+                    let (g_min, g_max) = self.separation_guard_window(1, None);
+                    sim.set_ballast_group_b(group.to_spec().with_guard_window(g_min, g_max));
+                }
                 _ => {}
             }
         }
-        if let Some(chute) = &primary.parachute {
-            sim.stage_parachute(chute.build_deploy_spec());
+        if primary.parachute.is_some() {
+            sim.stage_parachute(self.build_parachute_deploy_spec()?);
         }
         if primary.aero_jettison.is_some() {
             sim.stage_secondary_aero_jettison(self.build_aero_jettison_spec()?);
         }
-        if let Ok(powered) = self.powered_stage_blueprint() {
-            sim.stage_powered_stage(powered.build_stage_spec(None)?);
+        if self.powered_stage_blueprint().is_ok() {
+            sim.stage_powered_stage(self.build_powered_stage_spec(None)?);
         }
-        if let Ok(suspended) = self.suspended_vehicle_blueprint() {
-            sim.stage_suspended_vehicle(suspended.build_spec()?);
+        if self.suspended_vehicle_blueprint().is_ok() {
+            sim.stage_suspended_vehicle(self.build_suspended_vehicle_spec()?);
         }
 
         Ok(sim)
@@ -1367,8 +1784,9 @@ impl VehicleBlueprint {
             aero.thermal_node_mass_kg,
             aero.rf_freq_hz,
         );
-        let groups = primary.default_terrain_interaction_groups();
+        let groups = primary.interaction_groups();
         let collider = primary.build_compound_collider(groups)?;
+        let frag_groups = self.fragment_interaction_groups();
 
         let idx = sim.spawn_aero_body_with_collider(
             AeroBodySpawnConfig {
@@ -1383,17 +1801,15 @@ impl VehicleBlueprint {
                 mass_manager,
                 ablation_slot: aero.ablation_slot,
                 collider_radius_m: 1.0,
-                friction: primary.collider.friction,
-                restitution: primary.collider.restitution,
+                friction: primary.effective_friction(),
+                restitution: primary.effective_restitution(),
                 collision_groups: groups,
-                fragment_collision_groups: InteractionGroups::new(
-                    GROUP_DEBRIS,
-                    GROUP_TERRAIN,
-                    InteractionTestMode::And,
-                ),
+                fragment_collision_groups: frag_groups,
             },
             collider,
         );
+        let rb_h = sim.aero_bodies[idx].handle;
+        sim.world.bodies[rb_h].enable_ccd(primary.ccd_enabled());
         Ok(idx)
     }
 
@@ -1473,8 +1889,9 @@ impl VehicleBlueprint {
             aero.thermal_node_mass_kg,
             aero.rf_freq_hz,
         );
-        let groups = primary.default_terrain_interaction_groups();
+        let groups = primary.interaction_groups();
         let collider = primary.build_compound_collider(groups)?;
+        let frag_groups = self.fragment_interaction_groups();
 
         let idx = sim.spawn_aero_body_with_collider(
             AeroBodySpawnConfig {
@@ -1489,17 +1906,15 @@ impl VehicleBlueprint {
                 mass_manager,
                 ablation_slot: aero.ablation_slot,
                 collider_radius_m: 1.0,
-                friction: primary.collider.friction,
-                restitution: primary.collider.restitution,
+                friction: primary.effective_friction(),
+                restitution: primary.effective_restitution(),
                 collision_groups: groups,
-                fragment_collision_groups: InteractionGroups::new(
-                    GROUP_DEBRIS,
-                    GROUP_TERRAIN,
-                    InteractionTestMode::And,
-                ),
+                fragment_collision_groups: frag_groups,
             },
             collider,
         );
+        let rb_h = sim.aero_bodies[idx].handle;
+        sim.world.bodies[rb_h].enable_ccd(primary.ccd_enabled());
         Ok(idx)
     }
 
@@ -1518,21 +1933,17 @@ impl VehicleBlueprint {
             .iter()
             .find(|s| s.powered_stage.is_some())
             .ok_or(BlueprintError::MissingSection("powered_stage"))?;
-        let powered = stage
-            .powered_stage
-            .as_ref()
-            .ok_or(BlueprintError::MissingSection("powered_stage"))?;
-        let stage_spec = powered.build_stage_spec(propellant_override_kg)?;
+        let stage_spec = self.build_powered_stage_spec(propellant_override_kg)?;
         let suspended_spec = if include_suspended_vehicle {
-            self.suspended_vehicle_blueprint()
-                .ok()
-                .map(|sv| sv.build_spec())
-                .transpose()?
+            if self.suspended_vehicle_blueprint().is_ok() {
+                Some(self.build_suspended_vehicle_spec()?)
+            } else {
+                None
+            }
         } else {
             None
         };
-        let groups = stage.default_terrain_interaction_groups();
-        let collider = stage.build_compound_collider(groups)?;
+        let collider = stage.build_stage_collider()?;
         let handle = sim.spawn_powered_stage_with_collider(
             pos_local,
             vel_local,
@@ -2065,6 +2476,66 @@ const fn default_tether_pyro_mask() -> u32 {
     SUSPENDED_TETHER_PYRO_MASK
 }
 
+#[inline]
+const fn default_tether_len_m() -> f64 {
+    1.0
+}
+
+#[inline]
+const fn default_tether_stiffness() -> f64 {
+    50_000.0
+}
+
+#[inline]
+const fn default_tether_damping() -> f64 {
+    1_000.0
+}
+
+#[inline]
+const fn default_tether_max_tension() -> f64 {
+    260_000.0
+}
+
+#[inline]
+const fn default_tether_sub_segments() -> u8 {
+    DEFAULT_TETHER_SUB_SEGMENTS
+}
+
+#[inline]
+const fn default_tether_radius_m() -> f64 {
+    DEFAULT_TETHER_RADIUS_M
+}
+
+#[inline]
+const fn default_tether_contact_stiffness() -> f64 {
+    DEFAULT_TETHER_CONTACT_STIFFNESS_N_M
+}
+
+#[inline]
+const fn default_tether_contact_damping() -> f64 {
+    DEFAULT_TETHER_CONTACT_DAMPING_N_S_M
+}
+
+#[inline]
+const fn default_tether_friction() -> f64 {
+    DEFAULT_TETHER_FRICTION_COEFF
+}
+
+#[inline]
+fn default_collision_group_name() -> String {
+    "stage_0".to_string()
+}
+
+#[inline]
+const fn default_guard_min_s() -> f64 {
+    DEFAULT_GUARD_MIN_S
+}
+
+#[inline]
+const fn default_guard_max_s() -> f64 {
+    DEFAULT_GUARD_MAX_S
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2089,7 +2560,15 @@ mod tests {
             stages: vec![VehicleStageBlueprint {
                 id: "core_stage".to_string(),
                 body_slot: 0,
+                stage_id: Some(0),
                 collision_group: "stage_0".to_string(),
+                collision: Some(StageCollisionBlueprint {
+                    memberships: GROUP_STAGE_0.bits(),
+                    filter: 63,
+                    ccd_enabled: true,
+                    restitution: Some(0.1),
+                    friction: Some(0.6),
+                }),
                 geometry: GeometrySource::Procedural(ProceduralShape {
                     root_offset_m: [0.0, 0.0, 0.0],
                     root_rotation_rad: [0.0, 0.0, 0.0],
@@ -2177,6 +2656,14 @@ mod tests {
                 powered_stage: None,
                 suspended_vehicle: None,
             }],
+            separations: vec![SeparationBlueprint {
+                pyro_bit: 0,
+                parent_stage_id: 0,
+                child_stage_id: 1,
+                guard_min_s: 0.02,
+                guard_max_s: 0.50,
+            }],
+            tethers: Vec::new(),
         }
     }
 
@@ -2189,10 +2676,12 @@ mod tests {
 
         let stage = parsed.primary_stage().expect("etapa primaria");
         let col = stage
-            .build_compound_collider(stage.default_terrain_interaction_groups())
+            .build_stage_collider()
             .expect("colisionador compuesto válido")
             .build();
         assert_eq!(col.density(), 0.0);
+        assert_eq!(col.collision_groups().memberships, GROUP_STAGE_0);
+        assert_eq!(col.collision_groups().filter.bits(), 63);
         assert_eq!(validate_vehicle_collider(&col), Ok(()));
 
         let mesh = stage

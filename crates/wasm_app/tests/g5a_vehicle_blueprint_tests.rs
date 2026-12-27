@@ -40,7 +40,7 @@ fn g5a_mars2020_loads_100_percent_from_json_with_exact_aero_and_compound_collide
             }
         }
         let col = stage
-            .build_compound_collider(stage.default_terrain_interaction_groups())
+            .build_stage_collider()
             .expect("colisionador compuesto válido")
             .build();
         assert_eq!(col.density(), 0.0);

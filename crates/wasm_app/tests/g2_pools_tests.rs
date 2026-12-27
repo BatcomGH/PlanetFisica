@@ -565,6 +565,7 @@ fn g2_tether_pool_unilateral_winch_selective_pyro_and_overtension_zero_alloc() {
                 damping: 350.0,
                 max_tension_n: 80_000.0,
                 pyro_group_mask: 1 << 0,
+                ..TetherSpec::inactive()
             },
         )
         .unwrap();
@@ -584,6 +585,7 @@ fn g2_tether_pool_unilateral_winch_selective_pyro_and_overtension_zero_alloc() {
                 damping: 100.0,
                 max_tension_n: 4_500.0,
                 pyro_group_mask: 1 << 1,
+                ..TetherSpec::inactive()
             },
         )
         .unwrap();
@@ -808,6 +810,7 @@ fn g2_physics_simulation_steps_two_propulsion_stages_and_tether_pool_determinist
                 damping: 2_500.0,
                 max_tension_n: 60_000.0,
                 pyro_group_mask: 1 << 2,
+                ..TetherSpec::inactive()
             },
         );
 

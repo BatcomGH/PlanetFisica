@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use rapier3d_f64::prelude::*;
 
 use crate::physics::collisions::{
-    ensure_ccd_enabled, SeparationGuardQueue, GROUP_DEBRIS, GROUP_TERRAIN,
+    ensure_ccd_enabled, SeparationGuardPool, GROUP_DEBRIS, GROUP_TERRAIN,
 };
 
 //Capacidad fija del pool de joints rompibles (PLAN_SIMGEN §6 G3b)
@@ -590,7 +590,7 @@ impl JointPool {
         &mut self,
         collector: &ContactForceCollector,
         world: &mut PhysicsWorld,
-        separation_guards: &mut SeparationGuardQueue,
+        separation_guards: &mut SeparationGuardPool,
         failures: &mut StructuralFailureQueue,
         sim_time_s: f64,
     ) -> usize {
@@ -613,7 +613,7 @@ impl JointPool {
         &mut self,
         samples: &[ContactForceSample],
         world: &mut PhysicsWorld,
-        separation_guards: &mut SeparationGuardQueue,
+        separation_guards: &mut SeparationGuardPool,
         failures: &mut StructuralFailureQueue,
         sim_time_s: f64,
     ) -> usize {
@@ -655,10 +655,9 @@ impl JointPool {
                 }
                 let _ = ensure_ccd_enabled(&mut world.bodies, body_a);
                 let _ = ensure_ccd_enabled(&mut world.bodies, body_b);
+                enable_mutual_body_collision(world, body_a, body_b);
                 if use_guard {
                     let _ = separation_guards.register_body_separation(world, body_a, body_b);
-                } else {
-                    enable_mutual_body_collision(world, body_a, body_b);
                 }
 
                 failures.push(StructuralFailureEvent {
@@ -748,7 +747,7 @@ fn enable_mutual_body_collision(
 mod tests {
     use super::*;
     use crate::physics::collisions::{
-        compound_ball_collider, separable_rigid_body_builder, stage_terrain_only_groups,
+        compound_ball_collider, separable_rigid_body_builder, vehicle_interaction_groups,
         GROUP_STAGE_0, GROUP_STAGE_1,
     };
 
@@ -781,7 +780,12 @@ mod tests {
         let mut world = PhysicsWorld::new();
         let (body_a, col_a) = world.insert(
             separable_rigid_body_builder(Pose::IDENTITY, Vector::ZERO, Vector::ZERO),
-            compound_ball_collider(0.5, stage_terrain_only_groups(GROUP_STAGE_0), 0.5, 0.1),
+            compound_ball_collider(
+                0.5,
+                vehicle_interaction_groups(GROUP_STAGE_0, GROUP_TERRAIN),
+                0.5,
+                0.1,
+            ),
         );
         let (body_b, col_b) = world.insert(
             separable_rigid_body_builder(
@@ -789,7 +793,12 @@ mod tests {
                 Vector::ZERO,
                 Vector::ZERO,
             ),
-            compound_ball_collider(0.4, stage_terrain_only_groups(GROUP_STAGE_1), 0.5, 0.1),
+            compound_ball_collider(
+                0.4,
+                vehicle_interaction_groups(GROUP_STAGE_1, GROUP_TERRAIN),
+                0.5,
+                0.1,
+            ),
         );
 
         let fixed = FixedJointBuilder::new()
@@ -814,7 +823,7 @@ mod tests {
             .collision_groups()
             .test(world.colliders[col_b].collision_groups()));
 
-        let mut guards = SeparationGuardQueue::new();
+        let mut guards = SeparationGuardPool::new();
         let mut failures = StructuralFailureQueue::new();
 
         //Carga por debajo del umbral no rompe el joint

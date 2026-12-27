@@ -180,6 +180,79 @@ fn i2_supersonic_parachute_deployment_stays_under_limit_load_and_damps() {
 
 //Prueba I3 (PLAN.md §9): eyección del escudo térmico (770 N*s) bajo paracaídas sin recolisión ni túnel contra el terreno
 #[test]
+fn i3_upper_atmosphere_heatshield_recontacts_without_visual_gap() {
+    let mut sim = vehicles::new_mars2020_simulation(presets::mars_jezero(), 0xAE50_2021);
+    let pos = Vec3Local::new(0.0, 40_000.0, 0.0);
+    let vel = Vec3Local::new(3_500.0, -700.0, 0.0);
+    let rot = build_trimmed_entry_orientation(pos, vel, 0.0, 0.0);
+    let p_idx = vehicles::spawn_mars2020_entry_capsule(&mut sim, pos, vel, rot, false);
+
+    let fragment_handle = sim.ejection_pool.slots()[0]
+        .handle
+        .expect("slot prealocado para escudo térmico");
+    let collider_handle = sim.world.bodies[fragment_handle].colliders()[0];
+    let collider = sim
+        .world
+        .colliders
+        .get(collider_handle)
+        .expect("collider del pool");
+    let aabb = collider.shape().compute_local_aabb();
+    assert!(
+        (aabb.mins.x + 0.81).abs() < 1e-6 && aabb.maxs.x.abs() < 1e-6,
+        "el collider debe abarcar el espesor axial real del escudo: [{}, {}]",
+        aabb.mins.x,
+        aabb.maxs.x
+    );
+    assert!(
+        (aabb.mins.y + 2.25).abs() < 1e-6
+            && (aabb.maxs.y - 2.25).abs() < 1e-6
+            && (aabb.mins.z + 2.25).abs() < 1e-6
+            && (aabb.maxs.z - 2.25).abs() < 1e-6,
+        "el collider debe cubrir el diámetro real del escudo térmico: y={:?}, z={:?}",
+        (aabb.mins.y, aabb.maxs.y),
+        (aabb.mins.z, aabb.maxs.z)
+    );
+
+    let hs_idx = sim
+        .jettison_secondary_aero()
+        .expect("escudo térmico eyectado");
+    let hs_handle = sim.aero_bodies[hs_idx].handle;
+    assert_eq!(hs_handle, fragment_handle);
+    let detached_collider = sim.world.bodies[hs_handle].colliders()[0];
+    let detached_aabb = sim.world.colliders[detached_collider]
+        .shape()
+        .compute_local_aabb();
+    assert_eq!(detached_aabb.mins, aabb.mins);
+    assert_eq!(detached_aabb.maxs, aabb.maxs);
+
+    let primary_handle = sim.aero_bodies[p_idx].handle;
+    assert!(sim.world.bodies[primary_handle].is_enabled());
+    let primary_collider = sim.world.bodies[primary_handle].colliders()[0];
+    let mut contact_separation = None;
+    for frame in 0..(2 * 60) {
+        sim.step(1.0 / 60.0);
+        let primary_pos = Vec3Local::from_glam(sim.world.bodies[primary_handle].translation());
+        let shield_pos = Vec3Local::from_glam(sim.world.bodies[hs_handle].translation());
+        let separation = (shield_pos - primary_pos).norm();
+        if frame >= 36
+            && sim
+                .world
+                .contact_pair(primary_collider, detached_collider)
+                .is_some_and(|pair| pair.has_any_active_contact())
+        {
+            contact_separation = Some(separation);
+            break;
+        }
+    }
+    let contact_separation = contact_separation
+        .expect("el escudo debe volver a contactar el backshell tras expirar la guarda");
+    assert!(
+        contact_separation < 0.10,
+        "la recolisión debe ocurrir en la interfaz física, no con un hueco visual: {contact_separation:.3} m"
+    );
+}
+
+#[test]
 fn i3_heatshield_ejection_separates_cleanly_and_lands_without_tunneling() {
     let mut sim = vehicles::new_mars2020_simulation(presets::mars_jezero(), 0xAE50_2020);
     let dem = TerrainDem::flat_regolith(800.0, 64);

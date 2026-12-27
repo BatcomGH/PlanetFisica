@@ -11,7 +11,13 @@ pub use pool::{
     PropulsionPool, PropulsionPoolOutput, StagePoolHandles, TankSpec, MAX_POOL_BODIES,
     MAX_POOL_ENGINES, MAX_POOL_TANKS,
 };
-pub use tethers::{Tether, TetherPool, TetherPoolStepOutput, TetherSeverCause, TetherSpec, MAX_TETHERS};
+pub use tethers::{
+    evaluate_and_apply_line_collisions, LineContactOutcome, Tether, TetherCollisionConfig,
+    TetherPool, TetherPoolStepOutput, TetherSeverCause, TetherSeveredEvent, TetherSeveredQueue,
+    TetherSpec, DEFAULT_TETHER_CONTACT_DAMPING_N_S_M, DEFAULT_TETHER_CONTACT_STIFFNESS_N_M,
+    DEFAULT_TETHER_FRICTION_COEFF, DEFAULT_TETHER_RADIUS_M, DEFAULT_TETHER_SUB_SEGMENTS,
+    MAX_TETHERS, MAX_TETHER_SEVERED_EVENTS, MAX_TETHER_SUB_SEGMENTS,
+};
 
 use crate::config::STANDARD_GRAVITY_M_S2;
 use crate::mass::jet_damping::NozzleMassFlow;

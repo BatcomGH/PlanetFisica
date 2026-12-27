@@ -11,10 +11,10 @@ use physics_core::math::frames::{QuatBodyToLocal, Vec3Body, Vec3Local};
 use physics_core::physics::collisions::{
     audit_dynamic_vehicle_colliders, build_compound_vehicle_collider, compound_ball_collider,
     compound_convex_hull_collider, compound_cylinder_collider, separable_rigid_body_builder,
-    stage_terrain_only_groups, terrain_interaction_groups, validate_vehicle_collider,
-    vehicle_interaction_groups, ColliderValidationError, SeparationGuardQueue, GROUP_ALL_DYNAMIC,
-    GROUP_DEBRIS, GROUP_PAYLOAD, GROUP_STAGE_0, GROUP_STAGE_1, GROUP_STAGE_2, GROUP_TERRAIN,
-    MAX_SEPARATION_GUARDS, SEPARATION_GUARD_DURATION_S,
+    stage_mutual_groups, terrain_interaction_groups, validate_vehicle_collider,
+    vehicle_interaction_groups, ColliderValidationError, SeparationGuardPool, GROUP_ALL_DYNAMIC,
+    GROUP_ALL_MASK, GROUP_DEBRIS, GROUP_PAYLOAD, GROUP_STAGE_0, GROUP_STAGE_1, GROUP_STAGE_2,
+    GROUP_TERRAIN, MAX_SEPARATION_PAIR_GUARDS, SEPARATION_GUARD_DURATION_S,
 };
 use physics_core::physics::PhysicsSimulation;
 use physics_core::terrain::TerrainDem;
@@ -81,7 +81,7 @@ fn g3a_recontact_after_20ms_separation_guard_without_premature_self_collision() 
             Vector::new(-v_sep, 0.0, 0.0),
             Vector::ZERO,
         ),
-        compound_ball_collider(radius, stage_terrain_only_groups(GROUP_STAGE_0), 0.1, 0.85),
+        compound_ball_collider(radius, stage_mutual_groups(GROUP_STAGE_0), 0.1, 0.85),
     );
     let (h_b, col_b) = sim.world.insert(
         separable_rigid_body_builder(
@@ -89,16 +89,17 @@ fn g3a_recontact_after_20ms_separation_guard_without_premature_self_collision() 
             Vector::new(v_sep, 0.0, 0.0),
             Vector::ZERO,
         ),
-        compound_ball_collider(radius, stage_terrain_only_groups(GROUP_STAGE_1), 0.1, 0.85),
+        compound_ball_collider(radius, stage_mutual_groups(GROUP_STAGE_1), 0.1, 0.85),
     );
     attach_spherical_mass(&mut sim.world, h_a, mass_kg, radius);
     attach_spherical_mass(&mut sim.world, h_b, mass_kg, radius);
 
-    //Registra separación con guarda exacta de 20 ms (4 ticks de 5 ms)
+    //Registra separación con guarda híbrida (t_min = 20 ms -> 4 ticks de 5 ms)
     let scheduled = sim.register_body_separation_guard(h_a, h_b);
     assert_eq!(scheduled, 1);
-    assert_eq!(sim.separation_guards.active_count(), 2);
-    assert!(!sim.world.colliders[col_a]
+    assert_eq!(sim.separation_guards.active_count(), 1);
+    assert!(sim.separation_guards.is_pair_guarded(h_a, h_b));
+    assert!(sim.world.colliders[col_a]
         .collision_groups()
         .test(sim.world.colliders[col_b].collision_groups()));
 
@@ -112,14 +113,13 @@ fn g3a_recontact_after_20ms_separation_guard_without_premature_self_collision() 
             "auto-colisión prematura en paso {step_idx}: vx_a={vx_a}, vx_b={vx_b}"
         );
         if step_idx < 4 {
-            assert!(!sim.world.colliders[col_a]
-                .collision_groups()
-                .test(sim.world.colliders[col_b].collision_groups()));
+            assert!(sim.separation_guards.is_pair_guarded(h_a, h_b));
         }
     }
 
     //A los 20 ms exactos se libera la guarda y las etapas ya despejaron (dist = 1.40 m > 1.20 m)
     assert!(sim.separation_guards.is_empty());
+    assert!(!sim.separation_guards.is_pair_guarded(h_a, h_b));
     assert!(sim.world.colliders[col_a]
         .collision_groups()
         .test(sim.world.colliders[col_b].collision_groups()));
@@ -184,7 +184,7 @@ fn g3a_impact_at_450_mps_has_zero_tunneling_against_heightfield_and_thin_wall() 
             Vector::new(0.0, -450.0, 0.0),
             Vector::ZERO,
         ),
-        compound_ball_collider(frag_radius, stage_terrain_only_groups(GROUP_DEBRIS), 0.5, 0.35),
+        compound_ball_collider(frag_radius, stage_mutual_groups(GROUP_DEBRIS), 0.5, 0.35),
     );
     attach_spherical_mass(&mut sim.world, frag_h, 25.0, frag_radius);
     assert!(sim.world.bodies[frag_h].is_ccd_enabled());
@@ -233,7 +233,7 @@ fn g3a_impact_at_450_mps_has_zero_tunneling_against_heightfield_and_thin_wall() 
                 SharedShape::cylinder(0.15, 0.18),
             ),
         ],
-        stage_terrain_only_groups(GROUP_STAGE_1),
+        stage_mutual_groups(GROUP_STAGE_1),
         0.3,
         0.4,
     )
@@ -319,7 +319,7 @@ fn g3a_all_vehicle_colliders_are_compound_zero_density_no_trimesh_and_ccd_enable
     assert_eq!(
         build_compound_vehicle_collider(
             vec![(Pose::IDENTITY, trimesh)],
-            stage_terrain_only_groups(GROUP_STAGE_0),
+            stage_mutual_groups(GROUP_STAGE_0),
             0.5,
             0.1,
         )
@@ -348,7 +348,7 @@ fn g3a_all_vehicle_colliders_are_compound_zero_density_no_trimesh_and_ccd_enable
     let cyl_col = compound_cylinder_collider(
         0.75,
         0.50,
-        stage_terrain_only_groups(GROUP_STAGE_2),
+        stage_mutual_groups(GROUP_STAGE_2),
         0.5,
         0.1,
     )
@@ -361,13 +361,14 @@ fn g3a_all_vehicle_colliders_are_compound_zero_density_no_trimesh_and_ccd_enable
     assert_eq!(GROUP_PAYLOAD.bits(), 1 << 4);
     assert_eq!(GROUP_DEBRIS.bits(), 1 << 5);
     assert_eq!(GROUP_ALL_DYNAMIC.bits(), 0b11_1110);
+    assert_eq!(GROUP_ALL_MASK.bits(), 0b11_1111);
 }
 
-//Verifica Zero-Alloc absoluto y saturación segura de los 16 slots de SeparationGuardQueue
+//Verifica Zero-Alloc absoluto y saturación segura de los 64 slots de SeparationGuardPool
 #[test]
 fn g3a_separation_guard_queue_is_zero_alloc_and_respects_fixed_capacity() {
     let mut world = PhysicsWorld::new();
-    let mut handles = [(RigidBodyHandle::invalid(), ColliderHandle::invalid()); 10];
+    let mut handles = [(RigidBodyHandle::invalid(), ColliderHandle::invalid()); 16];
     let groups = [
         GROUP_STAGE_0,
         GROUP_STAGE_1,
@@ -383,44 +384,43 @@ fn g3a_separation_guard_queue_is_zero_alloc_and_respects_fixed_capacity() {
                 Vector::ZERO,
                 Vector::ZERO,
             ),
-            compound_ball_collider(0.5, stage_terrain_only_groups(g), 0.5, 0.1),
+            compound_ball_collider(0.5, stage_mutual_groups(g), 0.5, 0.1),
         );
     }
 
-    let mut queue = SeparationGuardQueue::new();
+    let mut pool = SeparationGuardPool::new();
     let (allocs, bytes) = measure_allocs(|| {
-        //8 pares llenan exactamente los 16 slots fijos
-        for k in 0..8 {
-            let ok = queue.register_separation(
-                &mut world.colliders,
-                handles[k].1,
-                handles[(k + 1) % 10].1,
-            );
-            assert!(ok);
+        //64 pares distintos llenan exactamente la capacidad fija de SeparationGuardPool
+        let mut count = 0usize;
+        'fill: for i in 0..handles.len() {
+            for j in (i + 1)..handles.len() {
+                assert!(pool.register_pair_default(&mut world, handles[i].0, handles[j].0));
+                count += 1;
+                if count == MAX_SEPARATION_PAIR_GUARDS {
+                    break 'fill;
+                }
+            }
         }
-        assert_eq!(queue.active_count(), MAX_SEPARATION_GUARDS);
+        assert_eq!(pool.active_count(), MAX_SEPARATION_PAIR_GUARDS);
 
-        //Un 9.º par excede capacidad fija: devuelve false sin pánico ni asignación
-        assert!(!queue.register_separation(&mut world.colliders, handles[0].1, handles[2].1));
+        //Un 65.º par excede capacidad fija: devuelve false sin pánico ni asignación
+        assert!(!pool.register_pair_default(&mut world, handles[14].0, handles[15].0));
 
-        //Avanza 19 ms sin expirar, luego 1 ms exacto para liberar los 16 slots
+        //Avanza 19 ms sin expirar, luego 1 ms exacto para liberar los 64 pares no intersecantes
         for _ in 0..19 {
-            assert_eq!(queue.step(0.001, &mut world.colliders), 0);
+            assert_eq!(pool.step(0.001, &mut world), 0);
         }
-        assert_eq!(queue.step(0.001, &mut world.colliders), MAX_SEPARATION_GUARDS);
-        assert!(queue.is_empty());
+        assert_eq!(pool.step(0.001, &mut world), MAX_SEPARATION_PAIR_GUARDS);
+        assert!(pool.is_empty());
 
-        //Reutiliza slots tras vaciar la cola usando register_body_separation
-        let n = queue.register_body_separation(&mut world, handles[0].0, handles[1].0);
+        //Reutiliza slots tras vaciar el pool usando register_body_separation
+        let n = pool.register_body_separation(&mut world, handles[0].0, handles[1].0);
         assert_eq!(n, 1);
-        assert_eq!(queue.active_count(), 2);
-        assert_eq!(
-            queue.step(SEPARATION_GUARD_DURATION_S, &mut world.colliders),
-            2
-        );
-        assert!(queue.is_empty());
+        assert_eq!(pool.active_count(), 1);
+        assert_eq!(pool.step(SEPARATION_GUARD_DURATION_S, &mut world), 1);
+        assert!(pool.is_empty());
     });
 
-    assert_eq!(allocs, 0, "SeparationGuardQueue asignó {allocs} veces ({bytes} B)");
+    assert_eq!(allocs, 0, "SeparationGuardPool asignó {allocs} veces ({bytes} B)");
     assert_eq!(bytes, 0);
 }

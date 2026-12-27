@@ -130,12 +130,8 @@ pub fn mars2020_dgb_parachute() -> SupersonicParachute {
 
 pub fn mars2020_parachute_deploy_spec() -> ParachuteDeploySpec {
     mars2020_blueprint()
-        .primary_stage()
-        .expect("etapa primaria Mars 2020")
-        .parachute
-        .as_ref()
+        .build_parachute_deploy_spec()
         .expect("paracaídas definido en mars2020.json")
-        .build_deploy_spec()
 }
 
 pub fn mars2020_heatshield_jettison_spec() -> AeroJettisonSpec {
@@ -233,17 +229,13 @@ pub fn mars2020_rover_config() -> WheeledVehicleConfig {
 
 pub fn mars2020_powered_stage_spec(initial_propellant_kg: f64) -> PoweredStageSpec {
     mars2020_blueprint()
-        .powered_stage_blueprint()
-        .expect("etapa propulsada definida en mars2020.json")
-        .build_stage_spec(Some(initial_propellant_kg))
+        .build_powered_stage_spec(Some(initial_propellant_kg))
         .expect("etapa propulsada válida en mars2020.json")
 }
 
 pub fn mars2020_suspended_rover_spec() -> SuspendedVehicleSpec {
     mars2020_blueprint()
-        .suspended_vehicle_blueprint()
-        .expect("vehículo suspendido definido en mars2020.json")
-        .build_spec()
+        .build_suspended_vehicle_spec()
         .expect("especificación de vehículo suspendido válida en mars2020.json")
 }
 

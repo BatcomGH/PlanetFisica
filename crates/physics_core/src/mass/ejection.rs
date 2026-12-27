@@ -81,13 +81,44 @@ impl EjectionPool {
         world: &mut PhysicsWorld,
         collision_groups: InteractionGroups,
     ) {
-        for (idx, slot) in self.slots.iter_mut().enumerate() {
-            if slot.handle.is_some() {
+        self.preallocate_in_world_with_primary_shape(world, collision_groups, None);
+    }
+
+    //Pre-registra los cuerpos del pool permitiendo fijar el colisionador compuesto real del slot primario
+    pub fn preallocate_in_world_with_primary_shape(
+        &mut self,
+        world: &mut PhysicsWorld,
+        collision_groups: InteractionGroups,
+        primary_shape: Option<SharedShape>,
+    ) {
+        for idx in 0..MAX_EJECTION_POOL_SLOTS {
+            if let Some(handle) = self.slots[idx].handle {
+                if let Some(body) = world.bodies.get(handle) {
+                    if let Some(&col_h) = body.colliders().first() {
+                        if let Some(col) = world.colliders.get_mut(col_h) {
+                            col.set_collision_groups(collision_groups);
+                            if idx == 0 {
+                                let shape = primary_shape
+                                    .clone()
+                                    .unwrap_or_else(|| SharedShape::ball(0.65));
+                                col.set_shape(shape);
+                            }
+                        }
+                    }
+                }
                 continue;
             }
-            //El slot 0 se reserva para el fragmento principal de mayor radio de colisión
+            //El slot 0 se reserva para el fragmento aerodinámico primario (colisionador del blueprint o esfera)
             let collider = if idx == 0 {
-                compound_ball_collider(0.65, collision_groups, 0.68, 0.06)
+                if let Some(shape) = primary_shape.clone() {
+                    ColliderBuilder::new(shape)
+                        .density(0.0)
+                        .collision_groups(collision_groups)
+                        .friction(0.68)
+                        .restitution(0.06)
+                } else {
+                    compound_ball_collider(0.65, collision_groups, 0.68, 0.06)
+                }
             } else {
                 compound_ball_collider(0.25, collision_groups, 0.65, 0.06)
             };
@@ -98,9 +129,24 @@ impl EjectionPool {
                     .ccd_enabled(true),
                 collider,
             );
+            let slot = &mut self.slots[idx];
             slot.handle = Some(handle);
             slot.active = false;
             slot.ccd_enabled = true;
+        }
+    }
+
+    //Actualiza la forma compuesta del slot primario prealocado sin asignar memoria en el hot loop
+    pub fn set_primary_fragment_shape(&self, world: &mut PhysicsWorld, shape: SharedShape) {
+        let Some(handle) = self.slots[0].handle else {
+            return;
+        };
+        if let Some(body) = world.bodies.get(handle) {
+            if let Some(&col_h) = body.colliders().first() {
+                if let Some(col) = world.colliders.get_mut(col_h) {
+                    col.set_shape(shape);
+                }
+            }
         }
     }
 

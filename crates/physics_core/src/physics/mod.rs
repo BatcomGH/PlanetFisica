@@ -42,22 +42,26 @@ use crate::planet::PlanetConfig;
 use crate::propulsion::blowdown::PROPELLANT_TANK_COUNT;
 use crate::propulsion::pool::{PropulsionPool, PropulsionPoolOutput, MAX_POOL_ENGINES};
 use crate::propulsion::psi::{evaluate_psi_raycasts, PsiFieldState};
-use crate::propulsion::tethers::{TetherPool, TetherSpec, MAX_TETHERS};
+use crate::propulsion::tethers::{
+    evaluate_and_apply_line_collisions, TetherCollisionConfig, TetherPool, TetherSpec, MAX_TETHERS,
+};
 use crate::propulsion::{PropulsionConfig, PropulsionSystem, TorqueRcs, MAX_MAIN_ENGINES};
 use crate::terrain::terramechanics::{DifferentialWheelVehicle, WheeledVehicleConfig};
 use crate::terrain::{TerrainDem, TerrainProfile};
 use crate::thermal::materials::ThermalMaterial;
 use crate::thermal::{ThermalSolver, ThermalStepOutput};
 
-//Reexporta los 6 grupos canónicos, constructores compuestos y cola de guarda de separación
+//Reexporta los 6 grupos canónicos, constructores compuestos y pool híbrido de guardas de separación
 pub use crate::physics::collisions::{
-    audit_dynamic_vehicle_colliders, build_compound_vehicle_collider, compound_ball_collider,
-    compound_capsule_y_collider, compound_convex_hull_collider, compound_cuboid_collider,
-    compound_cylinder_collider, ensure_ccd_enabled, separable_rigid_body_builder,
-    stage_terrain_only_groups, terrain_interaction_groups, validate_vehicle_collider,
-    vehicle_interaction_groups, ColliderValidationError, SeparationGuardQueue, GROUP_ALL_DYNAMIC,
-    GROUP_DEBRIS, GROUP_PAYLOAD, GROUP_STAGE_0, GROUP_STAGE_1, GROUP_STAGE_2, GROUP_TERRAIN,
-    MAX_SEPARATION_GUARDS, SEPARATION_GUARD_DURATION_S,
+    audit_dynamic_vehicle_colliders, bodies_intersect, build_compound_vehicle_collider,
+    compound_ball_collider, compound_capsule_y_collider, compound_convex_hull_collider,
+    compound_cuboid_collider, compound_cylinder_collider, ensure_ccd_enabled,
+    separable_rigid_body_builder, stage_mutual_groups, terrain_interaction_groups,
+    validate_vehicle_collider, vehicle_interaction_groups, ColliderValidationError,
+    SeparationGuardPool, SeparationPairGuard, DEFAULT_GUARD_MAX_S, DEFAULT_GUARD_MIN_S,
+    GROUP_ALL_DYNAMIC, GROUP_ALL_MASK, GROUP_DEBRIS, GROUP_PAYLOAD, GROUP_STAGE_0, GROUP_STAGE_1,
+    GROUP_STAGE_2, GROUP_TERRAIN, MAX_SEPARATION_GUARDS, MAX_SEPARATION_PAIR_GUARDS,
+    SEPARATION_GUARD_DURATION_S,
 };
 
 //Reexporta el pool de joints rompibles, colector CONTACT_FORCE_EVENTS y cola de fallo estructural
@@ -90,6 +94,8 @@ pub struct BallastGroupSpec {
     pub count: usize,
     pub impulse_body: Vec3Body,
     pub enable_ccd: bool,
+    pub guard_min_s: f64,
+    pub guard_max_s: f64,
 }
 
 impl BallastGroupSpec {
@@ -104,7 +110,16 @@ impl BallastGroupSpec {
             count,
             impulse_body,
             enable_ccd,
+            guard_min_s: DEFAULT_GUARD_MIN_S,
+            guard_max_s: DEFAULT_GUARD_MAX_S,
         }
+    }
+
+    #[inline]
+    pub const fn with_guard_window(mut self, guard_min_s: f64, guard_max_s: f64) -> Self {
+        self.guard_min_s = guard_min_s;
+        self.guard_max_s = guard_max_s;
+        self
     }
 }
 
@@ -118,6 +133,13 @@ pub struct ParachuteDeploySpec {
     pub bridle_damp_coeff: f64,
     pub bridle_damp_max_n_m_s: f64,
     pub bridle_damp_ref_inertia: f64,
+    pub collision_groups: InteractionGroups,
+    pub ccd_enabled: bool,
+    pub friction: f64,
+    pub restitution: f64,
+    pub guard_min_s: f64,
+    pub guard_max_s: f64,
+    pub riser_collision: TetherCollisionConfig,
 }
 
 //Descriptor de eyección aerodinámica de un subcuerpo desde el cuerpo primario
@@ -134,6 +156,13 @@ pub struct AeroJettisonSpec {
     pub r_nose_m: f64,
     pub damping: PitchDampingModel,
     pub thermal_material: ThermalMaterial,
+    pub collider_shape: Option<SharedShape>,
+    pub collision_groups: InteractionGroups,
+    pub ccd_enabled: bool,
+    pub friction: f64,
+    pub restitution: f64,
+    pub guard_min_s: f64,
+    pub guard_max_s: f64,
 }
 
 //Descriptor de una etapa propulsada multipropulsor instanciada al inicio o por separación
@@ -162,6 +191,12 @@ pub struct PoweredStageSpec {
     pub unload_throttle_margin_kg: f64,
     pub default_escape_dir: Vec3Local,
     pub default_descent_vy_m_s: f64,
+    pub collision_groups: InteractionGroups,
+    pub ccd_enabled: bool,
+    pub friction: f64,
+    pub restitution: f64,
+    pub guard_min_s: f64,
+    pub guard_max_s: f64,
 }
 
 //Descriptor de un vehículo terrestre de 6 ruedas suspendido por cables genéricos en TetherPool
@@ -172,6 +207,12 @@ pub struct SuspendedVehicleSpec {
     pub tether_count: usize,
     pub spawn_offset_stage_body: Vec3Body,
     pub stowed_payload_slot: Option<usize>,
+    pub collision_groups: InteractionGroups,
+    pub ccd_enabled: bool,
+    pub friction: f64,
+    pub restitution: f64,
+    pub guard_min_s: f64,
+    pub guard_max_s: f64,
 }
 
 impl SuspendedVehicleSpec {
@@ -192,7 +233,32 @@ impl SuspendedVehicleSpec {
             tether_count,
             spawn_offset_stage_body,
             stowed_payload_slot,
+            collision_groups: stage_mutual_groups(GROUP_SURFACE_VEHICLE),
+            ccd_enabled: true,
+            friction: 0.6,
+            restitution: 0.05,
+            guard_min_s: DEFAULT_GUARD_MIN_S,
+            guard_max_s: DEFAULT_GUARD_MAX_S,
         }
+    }
+
+    #[inline]
+    pub const fn with_collision_and_guard(
+        mut self,
+        collision_groups: InteractionGroups,
+        ccd_enabled: bool,
+        friction: f64,
+        restitution: f64,
+        guard_min_s: f64,
+        guard_max_s: f64,
+    ) -> Self {
+        self.collision_groups = collision_groups;
+        self.ccd_enabled = ccd_enabled;
+        self.friction = friction;
+        self.restitution = restitution;
+        self.guard_min_s = guard_min_s;
+        self.guard_max_s = guard_max_s;
+        self
     }
 }
 
@@ -356,7 +422,7 @@ pub struct PhysicsSimulation {
     pub mass_pool: MassPropertiesPool,
     pub propulsion_pool: PropulsionPool,
     pub tether_pool: TetherPool,
-    pub separation_guards: SeparationGuardQueue,
+    pub separation_guards: SeparationGuardPool,
     pub joint_pool: JointPool,
     pub structural_failures: StructuralFailureQueue,
     contact_force_collector: ContactForceCollector,
@@ -383,6 +449,7 @@ pub struct PhysicsSimulation {
     pub surface_vehicle: Option<DifferentialWheelVehicle>,
     pool_jet_damping: [JetDampingTracker; MAX_MASS_BODIES],
     pub powered_stowed_payload: bool,
+    pub powered_stowed_payload_cg_body: Vec3Body,
     pub powered_stage_separated: bool,
     pub escape_burn_active: bool,
     pub sensor_synth: Option<SensorSynthesizer>,
@@ -398,6 +465,7 @@ pub struct PhysicsSimulation {
     active_parachute_damp_coeff: f64,
     active_parachute_damp_max: f64,
     active_parachute_damp_inertia: f64,
+    active_parachute_riser_collision: TetherCollisionConfig,
     staged_jettison: Option<AeroJettisonSpec>,
     staged_powered: Option<PoweredStageSpec>,
     staged_suspended_vehicle: Option<SuspendedVehicleSpec>,
@@ -452,7 +520,7 @@ impl PhysicsSimulation {
             mass_pool: MassPropertiesPool::new(),
             propulsion_pool: PropulsionPool::new(),
             tether_pool: TetherPool::new(),
-            separation_guards: SeparationGuardQueue::new(),
+            separation_guards: SeparationGuardPool::new(),
             joint_pool: JointPool::new(),
             structural_failures: StructuralFailureQueue::new(),
             contact_force_collector: ContactForceCollector::new(),
@@ -479,6 +547,7 @@ impl PhysicsSimulation {
             surface_vehicle: None,
             pool_jet_damping: [JetDampingTracker::uninitialized(); MAX_MASS_BODIES],
             powered_stowed_payload: false,
+            powered_stowed_payload_cg_body: Vec3Body::zero(),
             powered_stage_separated: false,
             escape_burn_active: false,
             sensor_synth: None,
@@ -494,6 +563,7 @@ impl PhysicsSimulation {
             active_parachute_damp_coeff: 0.0,
             active_parachute_damp_max: 0.0,
             active_parachute_damp_inertia: 1_000.0,
+            active_parachute_riser_collision: TetherCollisionConfig::disabled(),
             staged_jettison: None,
             staged_powered: None,
             staged_suspended_vehicle: None,
@@ -566,6 +636,10 @@ impl PhysicsSimulation {
 
     //Registra la configuración y malla prealocada de un subcuerpo aerodinámico eyectable
     pub fn stage_secondary_aero_jettison(&mut self, spec: AeroJettisonSpec) {
+        if let Some(shape) = spec.collider_shape.clone() {
+            self.ejection_pool
+                .set_primary_fragment_shape(&mut self.world, shape);
+        }
         self.staged_jettison = Some(spec);
     }
 
@@ -669,18 +743,25 @@ impl PhysicsSimulation {
         (g_vec.scale(scale), alt_datum)
     }
 
-    ///Registra una guarda de separación de 20 ms entre dos colisionadores.
+    ///Registra una guarda híbrida `(t_min, !intersect, t_max)` para un par exacto de cuerpos.
     #[inline]
-    pub fn register_separation_guard(
+    pub fn register_separation_pair_guard(
         &mut self,
-        collider_a: ColliderHandle,
-        collider_b: ColliderHandle,
+        body_a: RigidBodyHandle,
+        body_b: RigidBodyHandle,
+        min_duration_s: f64,
+        max_duration_s: f64,
     ) -> bool {
-        self.separation_guards
-            .register_separation(&mut self.world.colliders, collider_a, collider_b)
+        self.separation_guards.register_pair(
+            &mut self.world,
+            body_a,
+            body_b,
+            min_duration_s,
+            max_duration_s,
+        )
     }
 
-    ///Activa CCD y registra guardas de separación de 20 ms entre todos los colisionadores de dos cuerpos.
+    ///Registra una guarda híbrida con la ventana por defecto (`20 ms`..`500 ms`) entre dos cuerpos.
     #[inline]
     pub fn register_body_separation_guard(
         &mut self,
@@ -689,6 +770,24 @@ impl PhysicsSimulation {
     ) -> usize {
         self.separation_guards
             .register_body_separation(&mut self.world, body_a, body_b)
+    }
+
+    ///Registra una guarda híbrida con ventana explícita entre dos cuerpos separados.
+    #[inline]
+    pub fn register_body_separation_guard_with_window(
+        &mut self,
+        body_a: RigidBodyHandle,
+        body_b: RigidBodyHandle,
+        min_duration_s: f64,
+        max_duration_s: f64,
+    ) -> usize {
+        self.separation_guards.register_body_separation_with_window(
+            &mut self.world,
+            body_a,
+            body_b,
+            min_duration_s,
+            max_duration_s,
+        )
     }
 
     ///Inserta un joint rompible en `world` y activa `CONTACT_FORCE_EVENTS` en ambos cuerpos.
@@ -808,8 +907,15 @@ impl PhysicsSimulation {
         let _ = self
             .mass_pool
             .init_sync_to_rapier(mass_id, &mut self.world.bodies, &self.world.colliders);
-        self.ejection_pool
-            .preallocate_in_world(&mut self.world, cfg.fragment_collision_groups);
+        let primary_frag_shape = self
+            .staged_jettison
+            .as_ref()
+            .and_then(|s| s.collider_shape.clone());
+        self.ejection_pool.preallocate_in_world_with_primary_shape(
+            &mut self.world,
+            cfg.fragment_collision_groups,
+            primary_frag_shape,
+        );
         self.floating_origin.reset(cfg.pos_local);
 
         let idx = self.aero_bodies.len();
@@ -857,11 +963,30 @@ impl PhysicsSimulation {
         impulse_body: Vec3Body,
         enable_ccd: bool,
     ) -> usize {
+        self.eject_submass_slots_with_guard(
+            slots,
+            impulse_body,
+            enable_ccd,
+            DEFAULT_GUARD_MIN_S,
+            DEFAULT_GUARD_MAX_S,
+        )
+    }
+
+    //Eyecta submasas registrando guardas híbridas padre-fragmento y entre fragmentos hermanos del lote
+    pub fn eject_submass_slots_with_guard(
+        &mut self,
+        slots: &[usize],
+        impulse_body: Vec3Body,
+        enable_ccd: bool,
+        guard_min_s: f64,
+        guard_max_s: f64,
+    ) -> usize {
         let Some(p_idx) = self.primary_index else {
             return 0;
         };
         let parent_h = self.aero_bodies[p_idx].handle;
         let mass_id = self.aero_bodies[p_idx].mass_id;
+        let mut batch_handles = [RigidBodyHandle::invalid(); MAX_BALLAST_SLOTS_PER_GROUP];
         let mut ejected = 0usize;
         for &slot in slots {
             let Some(parent_mgr) = self.mass_pool.get_mut(mass_id) else {
@@ -878,11 +1003,25 @@ impl PhysicsSimulation {
                 enable_ccd,
                 false,
             ) {
-                let _ = self.separation_guards.register_body_separation(
+                let _ = self.separation_guards.register_pair(
                     &mut self.world,
                     parent_h,
                     outcome.fragment_handle,
+                    guard_min_s,
+                    guard_max_s,
                 );
+                if ejected < MAX_BALLAST_SLOTS_PER_GROUP {
+                    for prev_h in &batch_handles[..ejected] {
+                        let _ = self.separation_guards.register_pair(
+                            &mut self.world,
+                            *prev_h,
+                            outcome.fragment_handle,
+                            guard_min_s,
+                            guard_max_s,
+                        );
+                    }
+                    batch_handles[ejected] = outcome.fragment_handle;
+                }
                 ejected += 1;
             }
         }
@@ -894,8 +1033,13 @@ impl PhysicsSimulation {
         let Some(spec) = self.ballast_group_a else {
             return 0;
         };
-        let ejected =
-            self.eject_submass_slots(&spec.slots[..spec.count], spec.impulse_body, spec.enable_ccd);
+        let ejected = self.eject_submass_slots_with_guard(
+            &spec.slots[..spec.count],
+            spec.impulse_body,
+            spec.enable_ccd,
+            spec.guard_min_s,
+            spec.guard_max_s,
+        );
         if ejected > 0 {
             self.ballast_a_fired = true;
         }
@@ -907,8 +1051,13 @@ impl PhysicsSimulation {
         let Some(spec) = self.ballast_group_b else {
             return 0;
         };
-        let ejected =
-            self.eject_submass_slots(&spec.slots[..spec.count], spec.impulse_body, spec.enable_ccd);
+        let ejected = self.eject_submass_slots_with_guard(
+            &spec.slots[..spec.count],
+            spec.impulse_body,
+            spec.enable_ccd,
+            spec.guard_min_s,
+            spec.guard_max_s,
+        );
         if ejected > 0 {
             self.ballast_b_fired = true;
         }
@@ -971,12 +1120,12 @@ impl PhysicsSimulation {
                 .translation(canopy_init_pos.to_glam())
                 .linvel(canopy_init_vel.to_glam())
                 .can_sleep(false)
-                .ccd_enabled(true),
+                .ccd_enabled(spec.ccd_enabled),
             compound_ball_collider(
                 canopy_rad,
-                vehicle_interaction_groups(GROUP_PARACHUTE_CANOPY, Group::NONE),
-                0.5,
-                0.0,
+                spec.collision_groups,
+                spec.friction,
+                spec.restitution,
             ),
         );
         let canopy_mass_id = self
@@ -988,12 +1137,20 @@ impl PhysicsSimulation {
             &mut self.world.bodies,
             &self.world.colliders,
         );
+        let _ = self.separation_guards.register_pair(
+            &mut self.world,
+            craft_handle,
+            canopy_handle,
+            spec.guard_min_s,
+            spec.guard_max_s,
+        );
 
         self.active_parachute_anchor_body = spec.anchor_offset_body;
         self.active_canopy_radius_m = canopy_rad;
         self.active_parachute_damp_coeff = spec.bridle_damp_coeff;
         self.active_parachute_damp_max = spec.bridle_damp_max_n_m_s;
         self.active_parachute_damp_inertia = spec.bridle_damp_ref_inertia.max(1.0);
+        self.active_parachute_riser_collision = spec.riser_collision;
         self.parachute = Some(spec.parachute);
         self.canopy_handle = Some(canopy_handle);
         self.canopy_mass_id = Some(canopy_mass_id);
@@ -1072,6 +1229,25 @@ impl PhysicsSimulation {
             craft_angvel,
             &mut frag_mass_mgr,
         )?;
+        self.world.bodies[frag_handle].enable_ccd(spec.ccd_enabled);
+        let mut custom_shape = spec.collider_shape;
+        for &col_h in self.world.bodies[frag_handle].colliders() {
+            if let Some(col) = self.world.colliders.get_mut(col_h) {
+                if let Some(shape) = custom_shape.take() {
+                    col.set_shape(shape);
+                }
+                col.set_collision_groups(spec.collision_groups);
+                col.set_friction(spec.friction.max(0.0));
+                col.set_restitution(spec.restitution.clamp(0.0, 1.0));
+            }
+        }
+        let _ = self.separation_guards.register_pair(
+            &mut self.world,
+            craft_handle,
+            frag_handle,
+            spec.guard_min_s,
+            spec.guard_max_s,
+        );
         let frag_mass_id = self.mass_pool.register(frag_handle, frag_mass_mgr)?;
 
         let frag_idx = self.aero_bodies.len();
@@ -1118,9 +1294,9 @@ impl PhysicsSimulation {
     ) -> RigidBodyHandle {
         let col = compound_cuboid_collider(
             stage_spec.collider_half_extents,
-            InteractionGroups::none(),
-            0.5,
-            0.0,
+            stage_spec.collision_groups,
+            stage_spec.friction,
+            stage_spec.restitution,
         );
         self.spawn_powered_stage_with_collider(
             stage_pos_local,
@@ -1173,7 +1349,7 @@ impl PhysicsSimulation {
                 .translation(stage_pos_local.to_glam())
                 .linvel(initial_vel.to_glam())
                 .can_sleep(false)
-                .ccd_enabled(true),
+                .ccd_enabled(stage_spec.ccd_enabled),
             col,
         );
         let sc_mass_id = self
@@ -1189,20 +1365,40 @@ impl PhysicsSimulation {
         self.tether_pool.clear();
         if let Some(veh_spec) = suspended_spec {
             let veh_pos = stage_pos_local + Vec3Local(veh_spec.spawn_offset_stage_body.0);
-            let vehicle = DifferentialWheelVehicle::spawn(
+            let vehicle = DifferentialWheelVehicle::spawn_with_material(
                 &mut self.world,
                 veh_pos.to_glam(),
                 Rotation::IDENTITY,
-                InteractionGroups::new(
-                    GROUP_SURFACE_VEHICLE,
-                    GROUP_TERRAIN,
-                    InteractionTestMode::And,
-                ),
+                veh_spec.collision_groups,
+                veh_spec.ccd_enabled,
+                veh_spec.friction,
+                veh_spec.restitution,
                 veh_spec.vehicle,
             );
             self.world.bodies[vehicle.chassis_handle].set_linvel(initial_vel.to_glam(), true);
             self.world.bodies[vehicle.left_arm_handle].set_linvel(initial_vel.to_glam(), true);
             self.world.bodies[vehicle.right_arm_handle].set_linvel(initial_vel.to_glam(), true);
+            let _ = self.separation_guards.register_pair(
+                &mut self.world,
+                sc_handle,
+                vehicle.chassis_handle,
+                veh_spec.guard_min_s,
+                veh_spec.guard_max_s,
+            );
+            let _ = self.separation_guards.register_pair(
+                &mut self.world,
+                sc_handle,
+                vehicle.left_arm_handle,
+                veh_spec.guard_min_s,
+                veh_spec.guard_max_s,
+            );
+            let _ = self.separation_guards.register_pair(
+                &mut self.world,
+                sc_handle,
+                vehicle.right_arm_handle,
+                veh_spec.guard_min_s,
+                veh_spec.guard_max_s,
+            );
 
             let _ = self.tether_pool.add_tether_group(
                 sc_handle,
@@ -1413,12 +1609,12 @@ impl PhysicsSimulation {
                 .linvel(craft_vel.to_glam())
                 .angvel(craft_angvel.to_glam())
                 .can_sleep(false)
-                .ccd_enabled(true),
+                .ccd_enabled(spec.ccd_enabled),
             compound_cuboid_collider(
                 spec.collider_half_extents,
-                InteractionGroups::none(),
-                0.5,
-                0.0,
+                spec.collision_groups,
+                spec.friction,
+                spec.restitution,
             ),
         );
         let sc_mass_id = self
@@ -1429,6 +1625,13 @@ impl PhysicsSimulation {
             sc_mass_id,
             &mut self.world.bodies,
             &self.world.colliders,
+        );
+        let _ = self.separation_guards.register_pair(
+            &mut self.world,
+            craft_h,
+            sc_handle,
+            spec.guard_min_s,
+            spec.guard_max_s,
         );
 
         self.summary.fuel_remaining_kg = prop.remaining_propellant_kg();
@@ -1443,6 +1646,11 @@ impl PhysicsSimulation {
         self.powered_default_escape_dir = spec.default_escape_dir;
         self.powered_default_descent_vy_m_s = spec.default_descent_vy_m_s;
         self.powered_stowed_payload = has_stowed;
+        self.powered_stowed_payload_cg_body = if has_stowed {
+            spec.stowed_payload_cg_body
+        } else {
+            Vec3Body::zero()
+        };
         self.powered_stage_separated = true;
         self.tether_pool.clear();
         self.surface_vehicle = None;
@@ -1490,21 +1698,41 @@ impl PhysicsSimulation {
             }
         }
 
-        let vehicle = DifferentialWheelVehicle::spawn(
+        let vehicle = DifferentialWheelVehicle::spawn_with_material(
             &mut self.world,
             veh_pos.to_glam(),
             sc_rot.to_glam(),
-            InteractionGroups::new(
-                GROUP_SURFACE_VEHICLE,
-                GROUP_TERRAIN,
-                InteractionTestMode::And,
-            ),
+            spec.collision_groups,
+            spec.ccd_enabled,
+            spec.friction,
+            spec.restitution,
             spec.vehicle,
         );
         self.world.bodies[vehicle.chassis_handle].set_linvel(veh_vel.to_glam(), true);
         self.world.bodies[vehicle.left_arm_handle].set_linvel(veh_vel.to_glam(), true);
         self.world.bodies[vehicle.right_arm_handle].set_linvel(veh_vel.to_glam(), true);
         self.world.bodies[vehicle.chassis_handle].set_angvel(sc_angvel.to_glam(), true);
+        let _ = self.separation_guards.register_pair(
+            &mut self.world,
+            sc_h,
+            vehicle.chassis_handle,
+            spec.guard_min_s,
+            spec.guard_max_s,
+        );
+        let _ = self.separation_guards.register_pair(
+            &mut self.world,
+            sc_h,
+            vehicle.left_arm_handle,
+            spec.guard_min_s,
+            spec.guard_max_s,
+        );
+        let _ = self.separation_guards.register_pair(
+            &mut self.world,
+            sc_h,
+            vehicle.right_arm_handle,
+            spec.guard_min_s,
+            spec.guard_max_s,
+        );
 
         let _ = self.tether_pool.add_tether_group(
             sc_h,
@@ -2092,7 +2320,13 @@ impl PhysicsSimulation {
             let _ = veh.step_terramechanics(&mut self.world, terrain);
         }
 
-        let tether_out = self.tether_pool.step_and_apply(&mut self.world.bodies, sub_dt);
+        let tether_out = self.tether_pool.step_and_apply_with_collisions(
+            &mut self.world,
+            &self.separation_guards,
+            Some(&self.aero_world),
+            self.summary.sim_time_s,
+            sub_dt,
+        );
 
         let mut next_psi_state = PsiFieldState::empty();
         let mut pending_powered: Option<PendingPoweredStep> = None;
@@ -2516,56 +2750,96 @@ impl PhysicsSimulation {
         }
 
         let mut chute_tension_n = 0.0;
-        if let (Some(chute_step), Some(chute)) = (pending_chute, self.parachute.as_ref()) {
-            let canopy_rapier_mass = self.world.bodies[chute_step.canopy_h].mass();
-            let eff_canopy_mass = self
-                .canopy_mass_id
-                .map_or(canopy_rapier_mass, |mid| self.mass_pool.total_mass_kg(mid))
-                .max(1.0);
-            let (safe_canopy_drag, _) = stabilize_aerodynamic_force(
-                chute_step.chute_out.drag_force_on_canopy_local,
-                chute_step.canopy_vel,
-                wind_local,
-                eff_canopy_mass,
-                sub_dt,
-            );
+        if let Some(mut chute_step) = pending_chute {
+            let (chute_dry_mass, riser_intact) = self
+                .parachute
+                .as_ref()
+                .map_or((0.0, false), |c| (c.dry_mass_kg(), !c.is_riser_severed()));
+            if chute_dry_mass > 0.0 {
+                //Evalúa colisiones Zero-Heap, efecto polea y corte por cizalla/fusión en la línea del paracaídas
+                let mut riser_contact_on_craft = Vec3Local::zero();
+                if riser_intact && self.active_parachute_riser_collision.collision_enabled {
+                    let canopy_pos =
+                        Vec3Local::from_glam(self.world.bodies[chute_step.canopy_h].translation());
+                    let col_out = evaluate_and_apply_line_collisions(
+                        &mut self.world,
+                        &self.separation_guards,
+                        Some(&self.aero_world),
+                        MAX_TETHERS as u16,
+                        chute_step.craft_h,
+                        Vec3Local::from_glam(chute_step.anchor_world_glam),
+                        chute_step.canopy_h,
+                        canopy_pos,
+                        chute_step.chute_out.tension_n,
+                        self.active_parachute_riser_collision,
+                        self.summary.sim_time_s,
+                        sub_dt,
+                    );
+                    if let Some(ev) = col_out.severed_event {
+                        if let Some(chute_mut) = self.parachute.as_mut() {
+                            chute_mut.sever_riser();
+                        }
+                        self.tether_pool.severed_events.push(ev);
+                        chute_step.chute_out.riser_force_on_body_local = Vec3Local::zero();
+                        chute_step.chute_out.riser_force_on_canopy_local = Vec3Local::zero();
+                        chute_step.chute_out.tension_n = 0.0;
+                    } else {
+                        riser_contact_on_craft = col_out.contact_force_on_a_local;
+                    }
+                }
 
-            //Cancela exactamente el peso falso m_add * g(h) de la masa añadida sincronizada en Rapier
-            let synced_added_mass = (canopy_rapier_mass - chute.dry_mass_kg()).max(0.0);
-            let added_mass_grav_comp =
-                added_mass_gravity_compensation(synced_added_mass, chute_step.canopy_g_vec);
-
-            self.world.bodies[chute_step.canopy_h].add_force(
-                (safe_canopy_drag
-                    + chute_step.chute_out.riser_force_on_canopy_local
-                    + added_mass_grav_comp)
-                    .to_glam(),
-                false,
-            );
-            self.world.bodies[chute_step.craft_h].add_force_at_point(
-                chute_step.chute_out.riser_force_on_body_local.to_glam(),
-                chute_step.anchor_world_glam,
-                false,
-            );
-
-            //Amortiguamiento rotacional de la brida de suspensión bajo tensión
-            if chute_step.chute_out.tension_n > 10.0 && self.active_parachute_damp_coeff > 0.0 {
-                let craft_angvel =
-                    Vec3Local::from_glam(self.world.bodies[chute_step.craft_h].angvel());
-                let damp_coeff = (self.active_parachute_damp_coeff * chute_step.chute_out.tension_n)
-                    .min(self.active_parachute_damp_max);
-                let damp_tau = stabilize_aerodynamic_torque(
-                    craft_angvel.scale(-damp_coeff),
-                    craft_angvel,
-                    self.active_parachute_damp_inertia,
+                let canopy_rapier_mass = self.world.bodies[chute_step.canopy_h].mass();
+                let eff_canopy_mass = self
+                    .canopy_mass_id
+                    .map_or(canopy_rapier_mass, |mid| self.mass_pool.total_mass_kg(mid))
+                    .max(1.0);
+                let (safe_canopy_drag, _) = stabilize_aerodynamic_force(
+                    chute_step.chute_out.drag_force_on_canopy_local,
+                    chute_step.canopy_vel,
+                    wind_local,
+                    eff_canopy_mass,
                     sub_dt,
                 );
-                self.world.bodies[chute_step.craft_h].add_torque(damp_tau.to_glam(), false);
-            }
 
-            primary_non_grav_force =
-                primary_non_grav_force + chute_step.chute_out.riser_force_on_body_local;
-            chute_tension_n = chute_step.chute_out.tension_n;
+                //Cancela exactamente el peso falso m_add * g(h) de la masa añadida sincronizada en Rapier
+                let synced_added_mass = (canopy_rapier_mass - chute_dry_mass).max(0.0);
+                let added_mass_grav_comp =
+                    added_mass_gravity_compensation(synced_added_mass, chute_step.canopy_g_vec);
+
+                self.world.bodies[chute_step.canopy_h].add_force(
+                    (safe_canopy_drag
+                        + chute_step.chute_out.riser_force_on_canopy_local
+                        + added_mass_grav_comp)
+                        .to_glam(),
+                    false,
+                );
+                self.world.bodies[chute_step.craft_h].add_force_at_point(
+                    chute_step.chute_out.riser_force_on_body_local.to_glam(),
+                    chute_step.anchor_world_glam,
+                    false,
+                );
+
+                //Amortiguamiento rotacional de la brida de suspensión bajo tensión
+                if chute_step.chute_out.tension_n > 10.0 && self.active_parachute_damp_coeff > 0.0 {
+                    let craft_angvel =
+                        Vec3Local::from_glam(self.world.bodies[chute_step.craft_h].angvel());
+                    let damp_coeff =
+                        (self.active_parachute_damp_coeff * chute_step.chute_out.tension_n)
+                            .min(self.active_parachute_damp_max);
+                    let damp_tau = stabilize_aerodynamic_torque(
+                        craft_angvel.scale(-damp_coeff),
+                        craft_angvel,
+                        self.active_parachute_damp_inertia,
+                        sub_dt,
+                    );
+                    self.world.bodies[chute_step.craft_h].add_torque(damp_tau.to_glam(), false);
+                }
+
+                primary_non_grav_force = primary_non_grav_force
+                    + chute_step.chute_out.riser_force_on_body_local
+                    + riser_contact_on_craft;
+                chute_tension_n = chute_step.chute_out.tension_n;
+            }
         }
 
         let mut current_tether_tension = tether_out.total_tension_n;
@@ -2609,10 +2883,11 @@ impl PhysicsSimulation {
                 p_rot.local_to_body(primary_non_grav_force.scale(1.0 / p_mass));
         }
 
-        //8. Paso de integración física f64 con drenado Zero-Heap de CONTACT_FORCE_EVENTS y guardas
+        //8. Paso de integración física f64 con guarda híbrida por par (PhysicsHooks) y drenado Zero-Heap
         self.contact_force_collector.clear();
         self.world
-            .step_with_events(&(), &self.contact_force_collector);
+            .step_with_events(&self.separation_guards, &self.contact_force_collector);
+        let _ = self.separation_guards.step(sub_dt, &mut self.world);
         if self.joint_pool.active_count() > 0 {
             let _ = self.joint_pool.process_contact_force_events(
                 &self.contact_force_collector,
@@ -2622,9 +2897,6 @@ impl PhysicsSimulation {
                 self.summary.sim_time_s + sub_dt,
             );
         }
-        let _ = self
-            .separation_guards
-            .step(sub_dt, &mut self.world.colliders);
 
         self.summary.sim_time_s += sub_dt;
         self.summary.parachute_tension_n = chute_tension_n;

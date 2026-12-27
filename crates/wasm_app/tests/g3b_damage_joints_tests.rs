@@ -9,8 +9,9 @@ use physics_core::mass::steiner::SubMass;
 use physics_core::mass::MassPropertiesManager;
 use physics_core::math::frames::Vec3Body;
 use physics_core::physics::collisions::{
-    compound_ball_collider, separable_rigid_body_builder, stage_terrain_only_groups, GROUP_DEBRIS,
-    GROUP_STAGE_0, GROUP_STAGE_1, GROUP_TERRAIN, SEPARATION_GUARD_DURATION_S,
+    compound_ball_collider, separable_rigid_body_builder, vehicle_interaction_groups,
+    SeparationGuardPool, GROUP_DEBRIS, GROUP_STAGE_0, GROUP_STAGE_1, GROUP_TERRAIN,
+    SEPARATION_GUARD_DURATION_S,
 };
 use physics_core::physics::damage::{
     ContactForceCollector, ContactForceSample, JointPool, StructuralFailureQueue,
@@ -79,7 +80,12 @@ fn g3_stage_impact_at_25_mps_breaks_joint_detaches_piece_and_has_zero_tunneling(
 
     let (core_h, core_col) = sim.world.insert(
         separable_rigid_body_builder(Pose::from_translation(core_pos), init_vel, Vector::ZERO),
-        compound_ball_collider(core_r, stage_terrain_only_groups(GROUP_STAGE_0), 0.55, 0.25),
+        compound_ball_collider(
+            core_r,
+            vehicle_interaction_groups(GROUP_STAGE_0, GROUP_TERRAIN),
+            0.55,
+            0.25,
+        ),
     );
     let (pod_h, pod_col) = sim.world.insert(
         separable_rigid_body_builder(
@@ -87,7 +93,12 @@ fn g3_stage_impact_at_25_mps_breaks_joint_detaches_piece_and_has_zero_tunneling(
             init_vel,
             Vector::ZERO,
         ),
-        compound_ball_collider(pod_r, stage_terrain_only_groups(GROUP_STAGE_1), 0.55, 0.25),
+        compound_ball_collider(
+            pod_r,
+            vehicle_interaction_groups(GROUP_STAGE_1, GROUP_TERRAIN),
+            0.55,
+            0.25,
+        ),
     );
     attach_spherical_mass(&mut sim.world, core_h, 400.0, core_r);
     attach_spherical_mass(&mut sim.world, pod_h, 120.0, pod_r);
@@ -186,7 +197,12 @@ fn g3b_gentle_touchdown_below_max_force_keeps_joint_intact() {
             Vector::new(0.0, -0.5, 0.0),
             Vector::ZERO,
         ),
-        compound_ball_collider(core_r, stage_terrain_only_groups(GROUP_STAGE_0), 0.6, 0.05),
+        compound_ball_collider(
+            core_r,
+            vehicle_interaction_groups(GROUP_STAGE_0, GROUP_TERRAIN),
+            0.6,
+            0.05,
+        ),
     );
     let (pod_h, pod_col) = sim.world.insert(
         separable_rigid_body_builder(
@@ -194,7 +210,12 @@ fn g3b_gentle_touchdown_below_max_force_keeps_joint_intact() {
             Vector::new(0.0, -0.5, 0.0),
             Vector::ZERO,
         ),
-        compound_ball_collider(pod_r, stage_terrain_only_groups(GROUP_STAGE_1), 0.6, 0.05),
+        compound_ball_collider(
+            pod_r,
+            vehicle_interaction_groups(GROUP_STAGE_1, GROUP_TERRAIN),
+            0.6,
+            0.05,
+        ),
     );
     attach_spherical_mass(&mut sim.world, core_h, 200.0, core_r);
     attach_spherical_mass(&mut sim.world, pod_h, 50.0, pod_r);
@@ -231,7 +252,12 @@ fn g3b_broken_joint_supports_separation_guard_and_promotes_unmasked_piece() {
 
     let (body_a, col_a) = sim.world.insert(
         separable_rigid_body_builder(Pose::IDENTITY, Vector::ZERO, Vector::ZERO),
-        compound_ball_collider(0.5, stage_terrain_only_groups(GROUP_STAGE_0), 0.5, 0.1),
+        compound_ball_collider(
+            0.5,
+            vehicle_interaction_groups(GROUP_STAGE_0, GROUP_TERRAIN),
+            0.5,
+            0.1,
+        ),
     );
     let (body_b, col_b) = sim.world.insert(
         separable_rigid_body_builder(
@@ -239,7 +265,12 @@ fn g3b_broken_joint_supports_separation_guard_and_promotes_unmasked_piece() {
             Vector::ZERO,
             Vector::ZERO,
         ),
-        compound_ball_collider(0.4, stage_terrain_only_groups(GROUP_STAGE_1), 0.5, 0.1),
+        compound_ball_collider(
+            0.4,
+            vehicle_interaction_groups(GROUP_STAGE_1, GROUP_TERRAIN),
+            0.5,
+            0.1,
+        ),
     );
     let (body_arm, col_arm) = sim.world.insert(
         separable_rigid_body_builder(
@@ -292,20 +323,20 @@ fn g3b_broken_joint_supports_separation_guard_and_promotes_unmasked_piece() {
     assert!(g_arm.filter.contains(GROUP_TERRAIN));
     assert!(g_arm.test(sim.world.colliders[col_a].collision_groups()));
 
-    //El par con guarda de 20 ms mantiene colisión bloqueada hasta cumplir exactamente 20 ms
-    assert_eq!(sim.separation_guards.active_count(), 2);
-    assert!(!sim.world.colliders[col_a]
+    //El par con guarda híbrida mantiene el contacto bloqueado por hook hasta cumplir 20 ms
+    assert_eq!(sim.separation_guards.active_count(), 1);
+    assert!(sim.separation_guards.is_pair_guarded(body_a, body_b));
+    assert!(sim.world.colliders[col_a]
         .collision_groups()
         .test(sim.world.colliders[col_b].collision_groups()));
-    let expired_early = sim.separation_guards.step(0.015, &mut sim.world.colliders);
+    let expired_early = sim.separation_guards.step(0.015, &mut sim.world);
     assert_eq!(expired_early, 0);
-    assert!(!sim.world.colliders[col_a]
-        .collision_groups()
-        .test(sim.world.colliders[col_b].collision_groups()));
+    assert!(sim.separation_guards.is_pair_guarded(body_a, body_b));
     let expired_done = sim
         .separation_guards
-        .step(SEPARATION_GUARD_DURATION_S - 0.015, &mut sim.world.colliders);
-    assert_eq!(expired_done, 2);
+        .step(SEPARATION_GUARD_DURATION_S - 0.015, &mut sim.world);
+    assert_eq!(expired_done, 1);
+    assert!(!sim.separation_guards.is_pair_guarded(body_a, body_b));
     assert!(sim.world.colliders[col_a]
         .collision_groups()
         .test(sim.world.colliders[col_b].collision_groups()));
@@ -332,7 +363,12 @@ fn g3b_event_draining_and_joint_breakage_are_zero_alloc_with_32_slot_pool() {
                 Vector::ZERO,
                 Vector::ZERO,
             ),
-            compound_ball_collider(0.4, stage_terrain_only_groups(g), 0.5, 0.1),
+            compound_ball_collider(
+                0.4,
+                vehicle_interaction_groups(g, GROUP_TERRAIN),
+                0.5,
+                0.1,
+            ),
         );
         attach_spherical_mass(&mut world, bh, 50.0, 0.4);
         bodies[i] = bh;
@@ -363,7 +399,7 @@ fn g3b_event_draining_and_joint_breakage_are_zero_alloc_with_32_slot_pool() {
         .is_none());
 
     let collector = ContactForceCollector::new();
-    let mut guards = physics_core::physics::collisions::SeparationGuardQueue::new();
+    let mut guards = SeparationGuardPool::new();
     let mut failures = StructuralFailureQueue::new();
 
     //Muestras por debajo del umbral para medir escaneo Zero-Alloc sobre los 32 joints activos

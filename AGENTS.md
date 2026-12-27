@@ -27,6 +27,7 @@
 * **PROHIBIDO** hardcodear constantes de telemetría final (ej. resultados de Jezero) dentro de `src/` (solo permitidas en `tests/`), ni agregar clamps/amortiguadores estéticos (`vel *= 0.99`, `pos.y.max(...)`).
 * **Unidades SI estrictas (`f64`):** `m`, `s`, `kg`, `N`, `Pa`, `K`, `rad`. Cualquier valor en $\text{W/cm}^2$ se convierte a $\text{W/m}^2$ ($\times 10^4$) al cargarse.
 * **Guardas de dominio obligatorias:** Proteger toda división, raíz, logaritmo o función trigonométrica inversa (`denom.max(1e-12)`, `temp.max(1.0)`, `acos/asin` acotados a `[-1.0, 1.0]`).
+* **PROHIBIDO** modificar el submotor de físicas a la hora de integrar un nuevo vehículo o misión. El submotor debe de ser totalmente ciego a las misiones y vehículos y simular las físicas de manera emergente. Además, se tiene que buscar evitar la recompilación en cada caso de misión.
 
 ## 4. Memoria y Optimización Extrema (Rust + TS)
 

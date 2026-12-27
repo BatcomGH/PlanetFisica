@@ -125,6 +125,12 @@ pub struct PropulsionSystem {
 impl PropulsionSystem {
     pub fn new(cfg: PropulsionConfig) -> Self {
         let dry = cfg.dry_mass_kg.max(1.0);
+        let mut active_main_mask = 0u8;
+        for (i, dir) in cfg.main_thrust_dirs_body.iter().enumerate() {
+            if dir.0.norm_squared() > 1e-12 {
+                active_main_mask |= 1u8 << i;
+            }
+        }
         Self {
             main_nozzle_positions_body: cfg.main_positions_body,
             main_thrust_dirs_body: cfg.main_thrust_dirs_body,
@@ -139,8 +145,8 @@ impl PropulsionSystem {
                 MAX_AUX_THRUSTERS],
             main_net_thrust_n: [0.0; MAX_MAIN_ENGINES],
             aux_net_thrust_n: [0.0; MAX_AUX_THRUSTERS],
-            main_operational_mask: 0xFF,
-            main_enable_mask: 0xFF,
+            main_operational_mask: active_main_mask,
+            main_enable_mask: active_main_mask,
             engines_enabled: false,
             aux_enabled: false,
             dry_mass_kg: dry,

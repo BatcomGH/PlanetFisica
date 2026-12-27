@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "mars2020_on_earth",
+  "display_name": "Mars 2020 Cross-Planet Test — Earth US76",
+  "planet_id": "earth_us76",
+  "vehicle_id": "mars2020",
+  "fsw_id": "builtin_mars2020",
+  "fsw_rom_id": "mars2020_flat",
+  "initial_state_ei": {
+    "pos_local_m": [0.0, 18.0, 0.0],
+    "vel_local_m_s": [0.0, -0.75, 0.0],
+    "orientation_xyzw": [0.0, 0.0, 0.0, 1.0],
+    "angvel_body_rad_s": [0.0, 0.0, 0.0],
+    "spawn_mode": "powered_direct"
+  },
+  "random_seed": 20260401,
+  "terrain_extent_m": 4000.0
+}

@@ -173,6 +173,17 @@ export class PsiDustParticles {
     this.mesh.updateMatrix();
   }
 
+  //Escala la densidad de instancias visibles sin asignar memoria GPU/CPU (degradación visual G6a)
+  public setParticleScale(scale: number): void {
+    const clamped = Number.isFinite(scale) ? (scale < 0 ? 0 : scale > 1 ? 1 : scale) : 1;
+    const count = Math.round(DUST_INSTANCE_COUNT * clamped);
+    this.mesh.count = count < 0 ? 0 : count > DUST_INSTANCE_COUNT ? DUST_INSTANCE_COUNT : count;
+  }
+
+  public getActiveInstanceCount(): number {
+    return this.mesh.count;
+  }
+
   //Actualiza parámetros del chorro radial PSI mutando uniforms in-place (0 bytes asignados)
   public update(
     dtSeconds: number,
@@ -188,7 +199,7 @@ export class PsiDustParticles {
     //Saltación de regolito fino marciano (<100 um) a partir de ~20 m/s de flujo radial PSI
     const saltationDrive = Math.max(0, Math.min(1, (psiRadialOutflowMs - 20) / 45));
     const effectiveIntensity = Math.max(psiDustIntensity, saltationDrive);
-    const visible = effectiveIntensity > 0.004;
+    const visible = effectiveIntensity > 0.004 && this.mesh.count > 0;
     this.mesh.visible = visible;
     if (!visible) {
       return;

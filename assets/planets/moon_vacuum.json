@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "moon_vacuum",
+  "display_name": "Moon (GRAIL Gravity + Strict Vacuum)",
+  "mu": 4904869500000.0,
+  "r_eq": 1738100.0,
+  "r_mean": 1737400.0,
+  "landing_elev_m": 0.0,
+  "j2": 0.00020326,
+  "omega_vec_mcmf": [0.0, 0.0, 0.0000026617],
+  "landing_lat_deg": 0.0,
+  "has_atmosphere": false,
+  "r_spec": 0.0,
+  "gamma": 1.4,
+  "k_sutton_graves": 0.0,
+  "sutherland_mu0": 0.0,
+  "sutherland_t0": 273.15,
+  "sutherland_s": 110.4,
+  "ionization_energy_ev": 0.0,
+  "shock_rad_coeff": 0.0,
+  "shock_rad_vel_threshold_m_s": null,
+  "post_shock_dissoc_temp_k": 0.0,
+  "post_shock_dissoc_amp_k": 0.0,
+  "post_shock_dissoc_scale_k": 1.0,
+  "post_shock_dissoc_slope": 0.0,
+  "plasma_rgb": [0.0, 0.0, 0.0],
+  "atmosphere_profile": {
+    "kind": "vacuum",
+    "surface_temp_k": 250.0
+  },
+  "terrain_materials": [
+    {
+      "static_friction": 0.65,
+      "dynamic_friction": 0.55,
+      "restitution": 0.05,
+      "kc_n_mn1": 1400.0,
+      "kphi_n_mn2": 820000.0,
+      "sinkage_exponent_n": 1.0,
+      "cohesion_pa": 170.0,
+      "friction_angle_rad": 0.6108652381980153,
+      "shear_modulus_k_m": 0.018,
+      "is_deformable": true
+    },
+    {
+      "static_friction": 0.45,
+      "dynamic_friction": 0.36,
+      "restitution": 0.03,
+      "kc_n_mn1": 800.0,
+      "kphi_n_mn2": 250000.0,
+      "sinkage_exponent_n": 1.05,
+      "cohesion_pa": 100.0,
+      "friction_angle_rad": 0.5235987755982988,
+      "shear_modulus_k_m": 0.028,
+      "is_deformable": true
+    },
+    {
+      "static_friction": 0.8,
+      "dynamic_friction": 0.72,
+      "restitution": 0.25,
+      "kc_n_mn1": 100000000.0,
+      "kphi_n_mn2": 1000000000.0,
+      "sinkage_exponent_n": 1.0,
+      "cohesion_pa": 45000.0,
+      "friction_angle_rad": 0.6457718232379019,
+      "shear_modulus_k_m": 0.004,
+      "is_deformable": false
+    }
+  ]
+}

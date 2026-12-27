@@ -1,0 +1,1122 @@
+{
+  "schema_version": 1,
+  "id": "mars2020",
+  "display_name": "Mars 2020 Perseverance EDL System",
+  "thermal_materials": [
+    {
+      "id": "pica_tps",
+      "c_th": 1300.0,
+      "emissivity": 0.85,
+      "t_pyro": 1400.0,
+      "q_star": 18000000.0,
+      "t_fail": 3000.0,
+      "density": 270.0,
+      "thickness": 0.032,
+      "ablation_rate_coeff_kg_m2_s_k2": 4.0e-8
+    }
+  ],
+  "stages": [
+    {
+      "id": "aeroshell",
+      "body_slot": 0,
+      "collision_group": "stage_0",
+      "geometry": {
+        "kind": "procedural",
+        "root_offset_m": [0.0, 0.0, 0.0],
+        "root_rotation_rad": [0.0, 0.0, 0.0],
+        "primitives": [
+          {
+            "id": "heatshield_forebody",
+            "shape": {
+              "type": "lathe",
+              "profile_points": [
+                [0.0, 0.0],
+                [0.38, -0.068],
+                [0.82, -0.228],
+                [1.42, -0.448],
+                [2.25, -0.750]
+              ],
+              "radial_segments": 32
+            },
+            "position_m": [0.0, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, -1.5707963267948966],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "pica_tiles",
+              "color_hex": 4406844,
+              "roughness": 0.84,
+              "metalness": 0.06,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "backshell_conical_body",
+            "shape": {
+              "type": "lathe",
+              "profile_points": [
+                [2.25, -0.75],
+                [2.16, -1.25],
+                [1.62, -2.05],
+                [0.95, -2.62],
+                [0.45, -2.90],
+                [0.0, -2.90]
+              ],
+              "radial_segments": 32
+            },
+            "position_m": [0.0, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, -1.5707963267948966],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "backshell_white",
+              "color_hex": 15592680,
+              "roughness": 0.52,
+              "metalness": 0.08,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "parachute_mortar_collar",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.36,
+              "radius_bottom_m": 0.44,
+              "height_m": 0.24,
+              "radial_segments": 20,
+              "open_ended": false
+            },
+            "position_m": [-2.82, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, 1.5707963267948966],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "titanium",
+              "color_hex": 9080726,
+              "roughness": 0.42,
+              "metalness": 0.68,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "rcs_pod_1",
+            "shape": {
+              "type": "box",
+              "size_m": [0.36, 0.24, 0.24]
+            },
+            "position_m": [-1.15, 1.4495689014324225, 1.4495689014324222],
+            "rotation_rad": [0.7853981633974483, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "dark_titanium",
+              "color_hex": 4869714,
+              "roughness": 0.46,
+              "metalness": 0.72,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "rcs_pod_2",
+            "shape": {
+              "type": "box",
+              "size_m": [0.36, 0.24, 0.24]
+            },
+            "position_m": [-1.15, -1.4495689014324222, 1.4495689014324225],
+            "rotation_rad": [-0.7853981633974483, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "dark_titanium",
+              "color_hex": 4869714,
+              "roughness": 0.46,
+              "metalness": 0.72,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "rcs_pod_3",
+            "shape": {
+              "type": "box",
+              "size_m": [0.36, 0.24, 0.24]
+            },
+            "position_m": [-1.15, -1.4495689014324227, -1.4495689014324222],
+            "rotation_rad": [0.7853981633974483, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "dark_titanium",
+              "color_hex": 4869714,
+              "roughness": 0.46,
+              "metalness": 0.72,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "rcs_pod_4",
+            "shape": {
+              "type": "box",
+              "size_m": [0.36, 0.24, 0.24]
+            },
+            "position_m": [-1.15, 1.449568901432422, -1.4495689014324227],
+            "rotation_rad": [-0.7853981633974483, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "dark_titanium",
+              "color_hex": 4869714,
+              "roughness": 0.46,
+              "metalness": 0.72,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          }
+        ]
+      },
+      "collider": {
+        "primitives": [
+          {
+            "shape": {
+              "type": "ball",
+              "radius_m": 1.85
+            },
+            "position_m": [0.0, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0]
+          }
+        ],
+        "friction": 0.65,
+        "restitution": 0.08
+      },
+      "aero": {
+        "aero_shape": {
+          "shape": "sphere_cone",
+          "half_angle_rad": 1.2217304763960306,
+          "r_base": 2.25,
+          "r_nose": 1.125,
+          "total_length_m": 2.9,
+          "aft_cap_radius_m": 0.45
+        },
+        "r_nose_m": 1.125,
+        "thermal_material_index": 0,
+        "cmq_curve": {
+          "mach_knots": [0.0, 0.6, 0.9, 1.2, 1.6, 2.0, 2.5, 3.5, 5.0, 10.0, 35.0],
+          "cmq_values": [-0.05, -0.02, 0.03, 0.1, 0.12, 0.05, -0.04, -0.12, -0.16, -0.18, -0.19],
+          "mach_max": 12.0
+        },
+        "initial_wall_temp_k": 220.0,
+        "ablation_slot": 1,
+        "entry_mass_kg": 3350.0,
+        "thermal_node_mass_kg": 120.0,
+        "rf_freq_hz": 401580000.0,
+        "active_exposure": 255,
+        "trimmed_cg_body": [-0.945, 0.0, -0.1378],
+        "centered_cg_body": [-0.945, 0.0, 0.0],
+        "entry_total_inertia": [2920.0, 2480.0, 2480.0],
+        "jettison_submass_inertia": [560.0, 310.0, 310.0],
+        "control_surfaces": []
+      },
+      "submasses": [
+        {
+          "slot": 0,
+          "id": "capsule_structure",
+          "mass_kg": 2760.0,
+          "cg_body": [-1.94, 0.0, 0.0],
+          "inertia": { "kind": "diagonal", "ixx": 1650.0, "iyy": 1550.0, "izz": 1550.0 },
+          "active": true
+        },
+        {
+          "slot": 1,
+          "id": "heatshield",
+          "mass_kg": 440.0,
+          "cg_body": [-1.94, 0.0, 0.0],
+          "inertia": { "kind": "diagonal", "ixx": 560.0, "iyy": 310.0, "izz": 310.0 },
+          "active": true
+        },
+        {
+          "slot": 2,
+          "id": "cbm_0",
+          "mass_kg": 75.0,
+          "cg_body": [-1.94, 0.18, 2.18],
+          "inertia": { "kind": "solid_sphere", "radius_m": 0.12 },
+          "active": true
+        },
+        {
+          "slot": 3,
+          "id": "cbm_1",
+          "mass_kg": 75.0,
+          "cg_body": [-1.94, -0.18, 2.18],
+          "inertia": { "kind": "solid_sphere", "radius_m": 0.12 },
+          "active": true
+        },
+        {
+          "slot": 4,
+          "id": "ebm_0",
+          "mass_kg": 25.0,
+          "cg_body": [-1.94, -0.25, -2.18],
+          "inertia": { "kind": "solid_sphere", "radius_m": 0.08 },
+          "active": true
+        },
+        {
+          "slot": 5,
+          "id": "ebm_1",
+          "mass_kg": 25.0,
+          "cg_body": [-1.94, -0.15, -2.18],
+          "inertia": { "kind": "solid_sphere", "radius_m": 0.08 },
+          "active": true
+        },
+        {
+          "slot": 6,
+          "id": "ebm_2",
+          "mass_kg": 25.0,
+          "cg_body": [-1.94, -0.05, -2.18],
+          "inertia": { "kind": "solid_sphere", "radius_m": 0.08 },
+          "active": true
+        },
+        {
+          "slot": 7,
+          "id": "ebm_3",
+          "mass_kg": 25.0,
+          "cg_body": [-1.94, 0.05, -2.18],
+          "inertia": { "kind": "solid_sphere", "radius_m": 0.08 },
+          "active": true
+        },
+        {
+          "slot": 8,
+          "id": "ebm_4",
+          "mass_kg": 25.0,
+          "cg_body": [-1.94, 0.15, -2.18],
+          "inertia": { "kind": "solid_sphere", "radius_m": 0.08 },
+          "active": true
+        },
+        {
+          "slot": 9,
+          "id": "ebm_5",
+          "mass_kg": 25.0,
+          "cg_body": [-1.94, 0.25, -2.18],
+          "inertia": { "kind": "solid_sphere", "radius_m": 0.08 },
+          "active": true
+        }
+      ],
+      "ballast_groups": [
+        {
+          "group_id": "A",
+          "slots": [2, 3],
+          "impulse_body": [0.0, 0.0, 25.0],
+          "enable_ccd": true
+        },
+        {
+          "group_id": "B",
+          "slots": [4, 5, 6, 7, 8, 9],
+          "impulse_body": [0.0, 0.0, -15.0],
+          "enable_ccd": true
+        }
+      ],
+      "torque_rcs": {
+        "max_roll_torque_nm": 1260.0,
+        "max_pitch_yaw_torque_nm": 2520.0,
+        "initial_fuel_kg": 70.0,
+        "isp_s": 220.0,
+        "lever_arm_m": 2.1
+      },
+      "parachute": {
+        "diameter_m": 21.5,
+        "dry_mass_kg": 85.0,
+        "line_length_m": 45.6,
+        "mortar_ejection_speed_m_s": 46.7,
+        "limit_load_n": 222000.0,
+        "fill_constant_n": 9.0,
+        "inflation_exponent": 2.0,
+        "added_mass_k": 0.35,
+        "riser_stiffness_n_m": 55000.0,
+        "riser_damping_n_s_m": 430.0,
+        "deployment_bag_area_m2": 0.45,
+        "ultimate_load_factor": 1.35,
+        "cd_mach_knots": [0.0, 0.7, 0.95, 1.2, 1.5, 1.8, 3.0],
+        "cd_values": [0.62, 0.61, 0.56, 0.49, 0.44, 0.42, 0.4],
+        "anchor_offset_body": [-2.9, 0.0, 0.0],
+        "initial_wake_offset_m": 4.0,
+        "canopy_collider_radius_m": 1.5,
+        "bridle_damp_coeff": 0.045,
+        "bridle_damp_max_n_m_s": 3200.0,
+        "bridle_damp_ref_inertia": 1800.0
+      },
+      "aero_jettison": {
+        "submass_slot": 1,
+        "jettison_mass_kg": 440.0,
+        "jettison_cg_body": [-0.38, 0.0, 0.0],
+        "jettison_inertia": [560.0, 310.0, 310.0],
+        "separation_impulse_n_s": 770.0,
+        "separation_axis_body": [1.0, 0.0, 0.0],
+        "spawn_offset_m": 0.55,
+        "aero_shape": {
+          "shape": "sphere_cone",
+          "half_angle_rad": 1.2217304763960306,
+          "r_base": 2.25,
+          "r_nose": 1.125,
+          "total_length_m": 2.9,
+          "aft_cap_radius_m": 0.45
+        },
+        "r_nose_m": 1.125,
+        "thermal_material_index": 0,
+        "initial_wall_temp_k": 220.0
+      }
+    },
+    {
+      "id": "heatshield_detached",
+      "body_slot": 1,
+      "collision_group": "debris",
+      "geometry": {
+        "kind": "procedural",
+        "root_offset_m": [0.0, 0.0, 0.0],
+        "root_rotation_rad": [0.0, 0.0, 0.0],
+        "primitives": [
+          {
+            "id": "detached_pica_cone",
+            "shape": {
+              "type": "lathe",
+              "profile_points": [
+                [0.0, 0.0],
+                [0.38, -0.068],
+                [0.82, -0.228],
+                [1.42, -0.448],
+                [2.25, -0.750]
+              ],
+              "radial_segments": 32
+            },
+            "position_m": [0.0, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, -1.5707963267948966],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "pica_tiles",
+              "color_hex": 4406844,
+              "roughness": 0.84,
+              "metalness": 0.06,
+              "double_sided": true
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          }
+        ]
+      },
+      "collider": {
+        "primitives": [
+          {
+            "shape": {
+              "type": "cylinder",
+              "half_height_m": 0.35,
+              "radius_m": 2.15
+            },
+            "position_m": [-0.38, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, 1.5707963267948966]
+          }
+        ],
+        "friction": 0.65,
+        "restitution": 0.08
+      }
+    },
+    {
+      "id": "dgb_canopy",
+      "body_slot": 2,
+      "collision_group": "stage_2",
+      "geometry": {
+        "kind": "procedural",
+        "root_offset_m": [0.0, 0.0, 0.0],
+        "root_rotation_rad": [0.0, 0.0, 0.0],
+        "primitives": [
+          {
+            "id": "canopy_disk",
+            "shape": {
+              "type": "lathe",
+              "profile_points": [
+                [1.4, 3.6],
+                [4.2, 3.25],
+                [7.8, 2.15],
+                [9.9, 0.9]
+              ],
+              "radial_segments": 32
+            },
+            "position_m": [0.0, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "canopy_white",
+              "color_hex": 15921387,
+              "roughness": 0.78,
+              "metalness": 0.02,
+              "double_sided": true
+            },
+            "cast_shadow": false,
+            "receive_shadow": false
+          },
+          {
+            "id": "canopy_band",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 10.55,
+              "radius_bottom_m": 10.1,
+              "height_m": 2.25,
+              "radial_segments": 32,
+              "open_ended": true
+            },
+            "position_m": [0.0, -1.05, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "canopy_orange",
+              "color_hex": 14240542,
+              "roughness": 0.72,
+              "metalness": 0.02,
+              "double_sided": true
+            },
+            "cast_shadow": false,
+            "receive_shadow": false
+          }
+        ]
+      },
+      "collider": {
+        "primitives": [
+          {
+            "shape": {
+              "type": "ball",
+              "radius_m": 1.5
+            },
+            "position_m": [0.0, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0]
+          }
+        ],
+        "friction": 0.5,
+        "restitution": 0.0
+      }
+    },
+    {
+      "id": "descent_stage",
+      "body_slot": 3,
+      "collision_group": "stage_1",
+      "geometry": {
+        "kind": "procedural",
+        "root_offset_m": [0.0, 0.0, 0.0],
+        "root_rotation_rad": [0.0, 0.0, 0.0],
+        "primitives": [
+          {
+            "id": "core_bus",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 1.25,
+              "radius_bottom_m": 1.35,
+              "height_m": 0.95,
+              "radial_segments": 8,
+              "open_ended": false
+            },
+            "position_m": [0.0, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.39269908169872414, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "gold_mli",
+              "color_hex": 13936966,
+              "roughness": 0.36,
+              "metalness": 0.78,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "tank_0",
+            "shape": {
+              "type": "sphere",
+              "radius_m": 0.36,
+              "width_segments": 20,
+              "height_segments": 14
+            },
+            "position_m": [0.88, 0.05, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "tank_silver",
+              "color_hex": 12435908,
+              "roughness": 0.32,
+              "metalness": 0.85,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "tank_1",
+            "shape": {
+              "type": "sphere",
+              "radius_m": 0.36,
+              "width_segments": 20,
+              "height_segments": 14
+            },
+            "position_m": [-0.44, 0.05, 0.7621],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "tank_silver",
+              "color_hex": 12435908,
+              "roughness": 0.32,
+              "metalness": 0.85,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "tank_2",
+            "shape": {
+              "type": "sphere",
+              "radius_m": 0.36,
+              "width_segments": 20,
+              "height_segments": 14
+            },
+            "position_m": [-0.44, 0.05, -0.7621],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "tank_silver",
+              "color_hex": 12435908,
+              "roughness": 0.32,
+              "metalness": 0.85,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "mle_pod_ne",
+            "shape": {
+              "type": "cone",
+              "radius_m": 0.16,
+              "height_m": 0.42,
+              "radial_segments": 16
+            },
+            "position_m": [1.0, -0.22, 1.0],
+            "rotation_rad": [0.27, 0.0, -0.27],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "nozzle_metal",
+              "color_hex": 4211270,
+              "roughness": 0.38,
+              "metalness": 0.86,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "mle_pod_nw",
+            "shape": {
+              "type": "cone",
+              "radius_m": 0.16,
+              "height_m": 0.42,
+              "radial_segments": 16
+            },
+            "position_m": [-1.0, -0.22, 1.0],
+            "rotation_rad": [0.27, 0.0, 0.27],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "nozzle_metal",
+              "color_hex": 4211270,
+              "roughness": 0.38,
+              "metalness": 0.86,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "mle_pod_sw",
+            "shape": {
+              "type": "cone",
+              "radius_m": 0.16,
+              "height_m": 0.42,
+              "radial_segments": 16
+            },
+            "position_m": [-1.0, -0.22, -1.0],
+            "rotation_rad": [-0.27, 0.0, 0.27],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "nozzle_metal",
+              "color_hex": 4211270,
+              "roughness": 0.38,
+              "metalness": 0.86,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "mle_pod_se",
+            "shape": {
+              "type": "cone",
+              "radius_m": 0.16,
+              "height_m": 0.42,
+              "radial_segments": 16
+            },
+            "position_m": [1.0, -0.22, -1.0],
+            "rotation_rad": [-0.27, 0.0, -0.27],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "nozzle_metal",
+              "color_hex": 4211270,
+              "roughness": 0.38,
+              "metalness": 0.86,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          }
+        ]
+      },
+      "collider": {
+        "primitives": [
+          {
+            "shape": {
+              "type": "cuboid",
+              "half_extents_m": [1.4, 0.65, 1.3]
+            },
+            "position_m": [0.0, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0]
+          }
+        ],
+        "friction": 0.5,
+        "restitution": 0.0
+      },
+      "powered_stage": {
+        "dry_mass_kg": 1070.0,
+        "initial_propellant_kg": 400.0,
+        "hover_ref_gravity_m_s2": 3.72076,
+        "aux_feed_tank_index": 0,
+        "main_spec": {
+          "max_thrust_n": 3310.0,
+          "min_active_thrust_n": 400.0,
+          "cant_angle_deg": 22.5,
+          "isp_s": 215.0,
+          "exit_area_m2": 0.02835,
+          "valve_tau_s": 0.022
+        },
+        "main_engines": [
+          {
+            "position_body": [1.0902741012827535, 0.0, 0.9097815034787661],
+            "thrust_dir_body": [-0.29382382767439974, 0.9238795325112867, -0.24518190736163809]
+          },
+          {
+            "position_body": [0.9097815034787661, 0.0, 1.0902741012827535],
+            "thrust_dir_body": [-0.24518190736163809, 0.9238795325112867, -0.29382382767439974]
+          },
+          {
+            "position_body": [-0.9097815034787661, 0.0, 1.0902741012827535],
+            "thrust_dir_body": [0.24518190736163809, 0.9238795325112867, -0.29382382767439974]
+          },
+          {
+            "position_body": [-1.0902741012827533, 0.0, 0.9097815034787664],
+            "thrust_dir_body": [0.2938238276743997, 0.9238795325112867, -0.24518190736163817]
+          },
+          {
+            "position_body": [-1.0902741012827535, 0.0, -0.9097815034787661],
+            "thrust_dir_body": [0.2938238276743998, 0.9238795325112867, 0.24518190736163809]
+          },
+          {
+            "position_body": [-0.9097815034787664, 0.0, -1.0902741012827533],
+            "thrust_dir_body": [0.24518190736163817, 0.9238795325112867, 0.2938238276743997]
+          },
+          {
+            "position_body": [0.9097815034787661, 0.0, -1.0902741012827535],
+            "thrust_dir_body": [-0.24518190736163809, 0.9238795325112867, 0.2938238276743998]
+          },
+          {
+            "position_body": [1.090274101282753, 0.0, -0.9097815034787664],
+            "thrust_dir_body": [-0.2938238276743997, 0.9238795325112867, 0.24518190736163817]
+          }
+        ],
+        "aux_spec": {
+          "max_thrust_n": 300.0,
+          "isp_s": 220.0,
+          "exit_area_m2": 0.00152,
+          "min_pulse_width_s": 0.03
+        },
+        "aux_thrusters": [
+          {
+            "position_body": [-1.15, 1.4495689014324225, 1.4495689014324222],
+            "thrust_dir_body": [0.573576436351046, -0.5792279653395691, 0.5792279653395692]
+          },
+          {
+            "position_body": [-1.15, 1.4495689014324225, 1.4495689014324222],
+            "thrust_dir_body": [0.573576436351046, 0.5792279653395691, -0.5792279653395692]
+          },
+          {
+            "position_body": [-1.15, -1.4495689014324222, 1.4495689014324225],
+            "thrust_dir_body": [0.573576436351046, -0.5792279653395692, -0.5792279653395691]
+          },
+          {
+            "position_body": [-1.15, -1.4495689014324222, 1.4495689014324225],
+            "thrust_dir_body": [0.573576436351046, 0.5792279653395692, 0.5792279653395691]
+          },
+          {
+            "position_body": [-1.15, -1.4495689014324227, -1.4495689014324222],
+            "thrust_dir_body": [0.573576436351046, 0.5792279653395691, -0.5792279653395693]
+          },
+          {
+            "position_body": [-1.15, -1.4495689014324227, -1.4495689014324222],
+            "thrust_dir_body": [0.573576436351046, -0.5792279653395691, 0.5792279653395693]
+          },
+          {
+            "position_body": [-1.15, 1.449568901432422, -1.4495689014324227],
+            "thrust_dir_body": [0.573576436351046, 0.5792279653395693, 0.5792279653395691]
+          },
+          {
+            "position_body": [-1.15, 1.449568901432422, -1.4495689014324227],
+            "thrust_dir_body": [0.573576436351046, -0.5792279653395693, -0.5792279653395691]
+          }
+        ],
+        "tanks": [
+          {
+            "position_body": [0.88, 0.05, 0.0],
+            "radius_m": 0.36,
+            "volume_m3": 0.195,
+            "initial_pressure_pa": 2800000.0,
+            "propellant_density_kg_m3": 1004.0,
+            "polytropic_k": 1.48
+          },
+          {
+            "position_body": [-0.44, 0.05, 0.7621],
+            "radius_m": 0.36,
+            "volume_m3": 0.195,
+            "initial_pressure_pa": 2800000.0,
+            "propellant_density_kg_m3": 1004.0,
+            "polytropic_k": 1.48
+          },
+          {
+            "position_body": [-0.44, 0.05, -0.7621],
+            "radius_m": 0.36,
+            "volume_m3": 0.195,
+            "initial_pressure_pa": 2800000.0,
+            "propellant_density_kg_m3": 1004.0,
+            "polytropic_k": 1.48
+          }
+        ],
+        "structure_slot": 0,
+        "structure_cg_body": [0.0, 0.0, 0.0],
+        "structure_inertia": [820.0, 940.0, 820.0],
+        "tank_slots": [1, 2, 3],
+        "collider_half_extents": [1.4, 0.65, 1.3],
+        "mount_quat_xyzw": [0.0, 0.0, 0.7071067811865475, 0.7071067811865476],
+        "spawn_offset_stage_body": [0.0, -0.6, 0.0],
+        "parent_post_sep_slot": 0,
+        "parent_post_sep_mass_kg": 349.0,
+        "parent_post_sep_cg_body": [-1.85, 0.0, 0.0],
+        "parent_post_sep_inertia": [420.0, 310.0, 310.0],
+        "parent_disable_slot": 1,
+        "stowed_payload_slot": 4,
+        "stowed_payload_mass_kg": 1025.0,
+        "stowed_payload_cg_body": [0.0, -0.95, 0.0],
+        "stowed_payload_inertia": [280.0, 420.0, 340.0],
+        "slosh_frame": "y_up",
+        "ref_length_m": 4.5,
+        "unload_throttle_margin_kg": 345.0,
+        "default_escape_dir": [-0.7071, 0.0, -0.7071],
+        "default_descent_vy_m_s": -0.75
+      }
+    },
+    {
+      "id": "surface_rover",
+      "body_slot": 4,
+      "collision_group": "payload",
+      "geometry": {
+        "kind": "procedural",
+        "root_offset_m": [0.0, 0.0, 0.0],
+        "root_rotation_rad": [0.0, 0.0, 0.0],
+        "primitives": [
+          {
+            "id": "rover_chassis",
+            "shape": {
+              "type": "box",
+              "size_m": [1.9, 0.56, 1.36]
+            },
+            "position_m": [0.0, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "warm_white_deck",
+              "color_hex": 15328220,
+              "roughness": 0.48,
+              "metalness": 0.12,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "mmrtg_tail",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.22,
+              "radius_bottom_m": 0.26,
+              "height_m": 0.68,
+              "radial_segments": 16,
+              "open_ended": false
+            },
+            "position_m": [-1.22, 0.18, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.52],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "gold_mli",
+              "color_hex": 13936966,
+              "roughness": 0.36,
+              "metalness": 0.78,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "rsm_mast",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.05,
+              "radius_bottom_m": 0.06,
+              "height_m": 0.92,
+              "radial_segments": 12,
+              "open_ended": false
+            },
+            "position_m": [0.62, 0.74, 0.34],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "warm_white_deck",
+              "color_hex": 15328220,
+              "roughness": 0.48,
+              "metalness": 0.12,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "wheel_fl",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.2625,
+              "radius_bottom_m": 0.2625,
+              "height_m": 0.4,
+              "radial_segments": 20,
+              "open_ended": false
+            },
+            "position_m": [1.03, -0.62, -1.06],
+            "rotation_rad": [1.5707963267948966, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "dark_titanium",
+              "color_hex": 3487544,
+              "roughness": 0.54,
+              "metalness": 0.76,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "wheel_ml",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.2625,
+              "radius_bottom_m": 0.2625,
+              "height_m": 0.4,
+              "radial_segments": 20,
+              "open_ended": false
+            },
+            "position_m": [-0.13, -0.62, -1.06],
+            "rotation_rad": [1.5707963267948966, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "dark_titanium",
+              "color_hex": 3487544,
+              "roughness": 0.54,
+              "metalness": 0.76,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "wheel_rl",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.2625,
+              "radius_bottom_m": 0.2625,
+              "height_m": 0.4,
+              "radial_segments": 20,
+              "open_ended": false
+            },
+            "position_m": [-1.14, -0.62, -1.06],
+            "rotation_rad": [1.5707963267948966, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "dark_titanium",
+              "color_hex": 3487544,
+              "roughness": 0.54,
+              "metalness": 0.76,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "wheel_fr",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.2625,
+              "radius_bottom_m": 0.2625,
+              "height_m": 0.4,
+              "radial_segments": 20,
+              "open_ended": false
+            },
+            "position_m": [1.03, -0.62, 1.06],
+            "rotation_rad": [1.5707963267948966, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "dark_titanium",
+              "color_hex": 3487544,
+              "roughness": 0.54,
+              "metalness": 0.76,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "wheel_mr",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.2625,
+              "radius_bottom_m": 0.2625,
+              "height_m": 0.4,
+              "radial_segments": 20,
+              "open_ended": false
+            },
+            "position_m": [-0.13, -0.62, 1.06],
+            "rotation_rad": [1.5707963267948966, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "dark_titanium",
+              "color_hex": 3487544,
+              "roughness": 0.54,
+              "metalness": 0.76,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "wheel_rr",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.2625,
+              "radius_bottom_m": 0.2625,
+              "height_m": 0.4,
+              "radial_segments": 20,
+              "open_ended": false
+            },
+            "position_m": [-1.14, -0.62, 1.06],
+            "rotation_rad": [1.5707963267948966, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "dark_titanium",
+              "color_hex": 3487544,
+              "roughness": 0.54,
+              "metalness": 0.76,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          }
+        ]
+      },
+      "collider": {
+        "primitives": [
+          {
+            "shape": {
+              "type": "cuboid",
+              "half_extents_m": [0.95, 0.28, 0.68]
+            },
+            "position_m": [0.0, 0.0, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0]
+          }
+        ],
+        "friction": 0.75,
+        "restitution": 0.05
+      },
+      "suspended_vehicle": {
+        "vehicle": {
+          "chassis_mass_kg": 745.0,
+          "chassis_half_extents": [0.95, 0.28, 0.68],
+          "side_mass_kg": 140.0,
+          "side_half_extents": [1.05, 0.12, 0.14],
+          "left_pivot_local": [-0.05, -0.05, -1.06],
+          "right_pivot_local": [-0.05, -0.05, 1.06],
+          "left_wheel_offsets": [
+            [1.08, -0.57, 0.0],
+            [-0.08, -0.57, 0.0],
+            [-1.09, -0.57, 0.0]
+          ],
+          "right_wheel_offsets": [
+            [1.08, -0.57, 0.0],
+            [-0.08, -0.57, 0.0],
+            [-1.09, -0.57, 0.0]
+          ],
+          "wheel_radius_m": 0.2625,
+          "wheel_width_m": 0.4,
+          "wheel_flexure_stiffness_n_m": 165000.0,
+          "wheel_flexure_damping_n_s_m": 5400.0,
+          "diff_bar_stiffness_n_m_rad": 95000.0,
+          "diff_bar_damping_n_m_s_rad": 4200.0,
+          "joint_angle_limit_rad": 0.65
+        },
+        "tethers": [
+          {
+            "anchor_a_body": [0.0, -0.45, 0.58],
+            "anchor_b_body": [0.0, 0.52, 0.58],
+            "initial_rest_len_m": 0.45,
+            "max_len_m": 7.6,
+            "reel_rate_m_s": 0.95,
+            "stiffness_n_m": 95000.0,
+            "damping_n_s_m": 6200.0,
+            "max_tension_n": 50000.0,
+            "pyro_group_mask": 1
+          },
+          {
+            "anchor_a_body": [-0.52, -0.45, -0.38],
+            "anchor_b_body": [-0.52, 0.52, -0.38],
+            "initial_rest_len_m": 0.45,
+            "max_len_m": 7.6,
+            "reel_rate_m_s": 0.95,
+            "stiffness_n_m": 95000.0,
+            "damping_n_s_m": 6200.0,
+            "max_tension_n": 50000.0,
+            "pyro_group_mask": 1
+          },
+          {
+            "anchor_a_body": [0.52, -0.45, -0.38],
+            "anchor_b_body": [0.52, 0.52, -0.38],
+            "initial_rest_len_m": 0.45,
+            "max_len_m": 7.6,
+            "reel_rate_m_s": 0.95,
+            "stiffness_n_m": 95000.0,
+            "damping_n_s_m": 6200.0,
+            "max_tension_n": 50000.0,
+            "pyro_group_mask": 1
+          }
+        ],
+        "spawn_offset_stage_body": [0.0, -1.35, 0.0],
+        "stowed_payload_slot": 4
+      }
+    }
+  ]
+}

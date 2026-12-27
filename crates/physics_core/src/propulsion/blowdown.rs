@@ -1,4 +1,4 @@
-//Presurización politrópica por gas presurizante (blowdown) para un banco de tanques de propelente líquido.
+//Presurización por expansión de gas presurizante (blowdown) para un banco de tanques de propelente líquido.
 
 use crate::math::frames::Vec3Body;
 

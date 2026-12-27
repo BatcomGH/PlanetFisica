@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "lunar_vtvl_moon",
+  "display_name": "Lunar VTVL Powered Vertical Descent — Moon Vacuum",
+  "planet_id": "moon_vacuum",
+  "vehicle_id": "lunar_vtvl",
+  "fsw_id": "external_js",
+  "fsw_rom_id": "lunar_vtvl_pd",
+  "initial_state_ei": {
+    "pos_local_m": [0.0, 45.0, 0.0],
+    "vel_local_m_s": [0.0, -5.5, 0.0],
+    "orientation_xyzw": [0.0, 0.0, 0.0, 1.0],
+    "angvel_body_rad_s": [0.0, 0.0, 0.0],
+    "spawn_mode": "powered_direct"
+  },
+  "random_seed": 19690720,
+  "terrain_extent_m": 2000.0
+}

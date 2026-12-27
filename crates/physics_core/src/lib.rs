@@ -2,6 +2,7 @@
 
 pub mod aero;
 pub mod atmosphere;
+pub mod blueprint;
 pub mod config;
 pub mod gnc;
 pub mod gnc_bus;

@@ -1,0 +1,459 @@
+{
+  "schema_version": 1,
+  "id": "lunar_vtvl",
+  "display_name": "Lunar Single-Stage VTVL Lander (1 Engine + 4 Legs)",
+  "thermal_materials": [
+    {
+      "id": "al_7075_mli",
+      "c_th": 920.0,
+      "emissivity": 0.35,
+      "t_pyro": null,
+      "q_star": 0.0,
+      "t_fail": 910.0,
+      "density": 2810.0,
+      "thickness": 0.008,
+      "ablation_rate_coeff_kg_m2_s_k2": 0.0
+    }
+  ],
+  "stages": [
+    {
+      "id": "vtvl_lander",
+      "body_slot": 3,
+      "collision_group": "stage_0",
+      "geometry": {
+        "kind": "procedural",
+        "root_offset_m": [0.0, 0.0, 0.0],
+        "root_rotation_rad": [0.0, 0.0, 0.0],
+        "primitives": [
+          {
+            "id": "descent_octagon_bus",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 1.05,
+              "radius_bottom_m": 1.15,
+              "height_m": 1.1,
+              "radial_segments": 8,
+              "open_ended": false
+            },
+            "position_m": [0.0, -0.1, 0.0],
+            "rotation_rad": [0.0, 0.39269908169872414, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "gold_kapton",
+              "color_hex": 14198852,
+              "roughness": 0.34,
+              "metalness": 0.82,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "upper_avionics_cabin",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.78,
+              "radius_bottom_m": 0.92,
+              "height_m": 0.85,
+              "radial_segments": 16,
+              "open_ended": false
+            },
+            "position_m": [0.0, 0.82, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "white_thermal",
+              "color_hex": 15263976,
+              "roughness": 0.48,
+              "metalness": 0.14,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "central_propellant_tank",
+            "shape": {
+              "type": "sphere",
+              "radius_m": 0.62,
+              "width_segments": 20,
+              "height_segments": 14
+            },
+            "position_m": [0.0, -0.05, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "tank_alloy",
+              "color_hex": 12435908,
+              "roughness": 0.3,
+              "metalness": 0.86,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "main_engine_bell",
+            "shape": {
+              "type": "cone",
+              "radius_m": 0.34,
+              "height_m": 0.62,
+              "radial_segments": 24
+            },
+            "position_m": [0.0, -0.95, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "niobium_nozzle",
+              "color_hex": 4079948,
+              "roughness": 0.42,
+              "metalness": 0.88,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "leg_strut_ne",
+            "shape": {
+              "type": "capsule",
+              "radius_m": 0.06,
+              "length_m": 1.38,
+              "cap_segments": 6,
+              "radial_segments": 12
+            },
+            "position_m": [1.05, -0.95, 1.05],
+            "rotation_rad": [0.36, 0.0, -0.36],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "strut_titanium",
+              "color_hex": 9474966,
+              "roughness": 0.4,
+              "metalness": 0.78,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "leg_strut_nw",
+            "shape": {
+              "type": "capsule",
+              "radius_m": 0.06,
+              "length_m": 1.38,
+              "cap_segments": 6,
+              "radial_segments": 12
+            },
+            "position_m": [-1.05, -0.95, 1.05],
+            "rotation_rad": [0.36, 0.0, 0.36],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "strut_titanium",
+              "color_hex": 9474966,
+              "roughness": 0.4,
+              "metalness": 0.78,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "leg_strut_sw",
+            "shape": {
+              "type": "capsule",
+              "radius_m": 0.06,
+              "length_m": 1.38,
+              "cap_segments": 6,
+              "radial_segments": 12
+            },
+            "position_m": [-1.05, -0.95, -1.05],
+            "rotation_rad": [-0.36, 0.0, 0.36],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "strut_titanium",
+              "color_hex": 9474966,
+              "roughness": 0.4,
+              "metalness": 0.78,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "leg_strut_se",
+            "shape": {
+              "type": "capsule",
+              "radius_m": 0.06,
+              "length_m": 1.38,
+              "cap_segments": 6,
+              "radial_segments": 12
+            },
+            "position_m": [1.05, -0.95, -1.05],
+            "rotation_rad": [-0.36, 0.0, -0.36],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "strut_titanium",
+              "color_hex": 9474966,
+              "roughness": 0.4,
+              "metalness": 0.78,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "footpad_ne",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.24,
+              "radius_bottom_m": 0.28,
+              "height_m": 0.1,
+              "radial_segments": 16,
+              "open_ended": false
+            },
+            "position_m": [1.38, -1.6, 1.38],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "footpad_alloy",
+              "color_hex": 6711918,
+              "roughness": 0.55,
+              "metalness": 0.65,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "footpad_nw",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.24,
+              "radius_bottom_m": 0.28,
+              "height_m": 0.1,
+              "radial_segments": 16,
+              "open_ended": false
+            },
+            "position_m": [-1.38, -1.6, 1.38],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "footpad_alloy",
+              "color_hex": 6711918,
+              "roughness": 0.55,
+              "metalness": 0.65,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "footpad_sw",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.24,
+              "radius_bottom_m": 0.28,
+              "height_m": 0.1,
+              "radial_segments": 16,
+              "open_ended": false
+            },
+            "position_m": [-1.38, -1.6, -1.38],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "footpad_alloy",
+              "color_hex": 6711918,
+              "roughness": 0.55,
+              "metalness": 0.65,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          },
+          {
+            "id": "footpad_se",
+            "shape": {
+              "type": "cylinder",
+              "radius_top_m": 0.24,
+              "radius_bottom_m": 0.28,
+              "height_m": 0.1,
+              "radial_segments": 16,
+              "open_ended": false
+            },
+            "position_m": [1.38, -1.6, -1.38],
+            "rotation_rad": [0.0, 0.0, 0.0],
+            "scale": [1.0, 1.0, 1.0],
+            "material": {
+              "key": "footpad_alloy",
+              "color_hex": 6711918,
+              "roughness": 0.55,
+              "metalness": 0.65,
+              "double_sided": false
+            },
+            "cast_shadow": true,
+            "receive_shadow": true
+          }
+        ]
+      },
+      "collider": {
+        "primitives": [
+          {
+            "shape": {
+              "type": "cuboid",
+              "half_extents_m": [0.95, 0.85, 0.95]
+            },
+            "position_m": [0.0, 0.2, 0.0],
+            "rotation_rad": [0.0, 0.0, 0.0]
+          },
+          {
+            "shape": {
+              "type": "cylinder",
+              "half_height_m": 0.08,
+              "radius_m": 0.28
+            },
+            "position_m": [1.38, -1.58, 1.38],
+            "rotation_rad": [0.0, 0.0, 0.0]
+          },
+          {
+            "shape": {
+              "type": "cylinder",
+              "half_height_m": 0.08,
+              "radius_m": 0.28
+            },
+            "position_m": [-1.38, -1.58, 1.38],
+            "rotation_rad": [0.0, 0.0, 0.0]
+          },
+          {
+            "shape": {
+              "type": "cylinder",
+              "half_height_m": 0.08,
+              "radius_m": 0.28
+            },
+            "position_m": [-1.38, -1.58, -1.38],
+            "rotation_rad": [0.0, 0.0, 0.0]
+          },
+          {
+            "shape": {
+              "type": "cylinder",
+              "half_height_m": 0.08,
+              "radius_m": 0.28
+            },
+            "position_m": [1.38, -1.58, -1.38],
+            "rotation_rad": [0.0, 0.0, 0.0]
+          }
+        ],
+        "friction": 0.72,
+        "restitution": 0.04
+      },
+      "aero": {
+        "aero_shape": {
+          "shape": "cylinder",
+          "radius_m": 1.15,
+          "length_m": 2.1,
+          "radial_segments": 24
+        },
+        "r_nose_m": 0.85,
+        "thermal_material_index": 0,
+        "cmq_curve": null,
+        "initial_wall_temp_k": 250.0,
+        "ablation_slot": 0,
+        "entry_mass_kg": 1800.0,
+        "thermal_node_mass_kg": 140.0,
+        "rf_freq_hz": 2287500000.0,
+        "active_exposure": 255,
+        "control_surfaces": []
+      },
+      "powered_stage": {
+        "dry_mass_kg": 1200.0,
+        "initial_propellant_kg": 600.0,
+        "hover_ref_gravity_m_s2": 1.6249,
+        "aux_feed_tank_index": 0,
+        "main_spec": {
+          "max_thrust_n": 8500.0,
+          "min_active_thrust_n": 850.0,
+          "cant_angle_deg": 0.0,
+          "isp_s": 311.0,
+          "exit_area_m2": 0.32,
+          "valve_tau_s": 0.025
+        },
+        "main_engines": [
+          {
+            "position_body": [0.0, -0.95, 0.0],
+            "thrust_dir_body": [0.0, 1.0, 0.0]
+          }
+        ],
+        "aux_spec": {
+          "max_thrust_n": 100.0,
+          "isp_s": 290.0,
+          "exit_area_m2": 0.002,
+          "min_pulse_width_s": 0.02
+        },
+        "aux_thrusters": [
+          {
+            "position_body": [1.05, 0.75, 0.0],
+            "thrust_dir_body": [0.0, 1.0, 0.0]
+          },
+          {
+            "position_body": [1.05, 0.75, 0.0],
+            "thrust_dir_body": [0.0, -1.0, 0.0]
+          },
+          {
+            "position_body": [-1.05, 0.75, 0.0],
+            "thrust_dir_body": [0.0, 1.0, 0.0]
+          },
+          {
+            "position_body": [-1.05, 0.75, 0.0],
+            "thrust_dir_body": [0.0, -1.0, 0.0]
+          },
+          {
+            "position_body": [0.0, 0.75, 1.05],
+            "thrust_dir_body": [0.0, 1.0, 0.0]
+          },
+          {
+            "position_body": [0.0, 0.75, 1.05],
+            "thrust_dir_body": [0.0, -1.0, 0.0]
+          },
+          {
+            "position_body": [0.0, 0.75, -1.05],
+            "thrust_dir_body": [0.0, 1.0, 0.0]
+          },
+          {
+            "position_body": [0.0, 0.75, -1.05],
+            "thrust_dir_body": [0.0, -1.0, 0.0]
+          }
+        ],
+        "tanks": [
+          {
+            "position_body": [0.0, -0.05, 0.0],
+            "radius_m": 0.62,
+            "volume_m3": 1.15,
+            "initial_pressure_pa": 2200000.0,
+            "propellant_density_kg_m3": 1004.0,
+            "polytropic_k": 1.4
+          }
+        ],
+        "structure_slot": 0,
+        "structure_cg_body": [0.0, 0.05, 0.0],
+        "structure_inertia": [1180.0, 1340.0, 1180.0],
+        "tank_slots": [1, 2, 3],
+        "collider_half_extents": [1.38, 1.65, 1.38],
+        "mount_quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "spawn_offset_stage_body": [0.0, 0.0, 0.0],
+        "parent_post_sep_slot": 0,
+        "parent_post_sep_mass_kg": 1200.0,
+        "parent_post_sep_cg_body": [0.0, 0.0, 0.0],
+        "parent_post_sep_inertia": [1180.0, 1340.0, 1180.0],
+        "parent_disable_slot": null,
+        "stowed_payload_slot": null,
+        "stowed_payload_mass_kg": 0.0,
+        "stowed_payload_cg_body": [0.0, 0.0, 0.0],
+        "stowed_payload_inertia": [10.0, 10.0, 10.0],
+        "slosh_frame": "y_up",
+        "ref_length_m": 3.2,
+        "unload_throttle_margin_kg": 0.0,
+        "default_escape_dir": [0.0, 1.0, 0.0],
+        "default_descent_vy_m_s": -0.8
+      }
+    }
+  ]
+}

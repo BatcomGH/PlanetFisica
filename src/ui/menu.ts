@@ -1,12 +1,27 @@
 import {
+  attachFileDropZone,
+  BUILTIN_MISSION_CATALOG,
+  exportMissionBundleToJson,
+  getSharedMissionLoader,
+  importLocalFiles,
+  triggerLocalJsonDownload,
+  type BatchImportResult,
+  type MissionCatalogItem,
+} from "../assets/mission_loader";
+import {
   VEHICLE_AGENCIES,
   VEHICLE_COUNT,
   VEHICLE_LANDING_YEARS,
   VEHICLE_NAMES,
   VEHICLE_THUMBNAILS,
 } from "../data/vehicles";
-import { initMarsSimulation, setMarsSimulationActive } from "../render/marsView";
+import {
+  initMarsSimulation,
+  setMarsSimulationActive,
+  setPendingMissionAssets,
+} from "../render/marsView";
 import { initStudio, setStudioActive } from "../render/studioView";
+import { getSharedCartridgeStore, type LocalCartridgeStore } from "../storage/indexed_db";
 
 const VIEW_MENU = 0;
 const VIEW_VEHICLES = 1;
@@ -14,10 +29,21 @@ const VIEW_VEHICLE_DETAIL = 2;
 const VIEW_SIMULATION_MENU = 3;
 const VIEW_DESCENT_SETUP = 4;
 const VIEW_MARS_SIM = 5;
+const SETTING_LAST_MISSION_ID = "last_mission_id";
+const DEFAULT_MISSION_ID = "mars2020_jezero";
 
 let activeView = VIEW_MENU;
 let selectedVehicleIndex = -1;
 let descentVehicleIndex = -1;
+let selectedMissionId = DEFAULT_MISSION_ID;
+let localStore: LocalCartridgeStore | null = null;
+let storeInitStarted = false;
+let missionCatalog: MissionCatalogItem[] = BUILTIN_MISSION_CATALOG.map((entry) => ({
+  ...entry,
+  source: "builtin",
+  cachedInDb: false,
+}));
+let dropZoneCleanup: (() => void) | null = null;
 
 let menuSection: HTMLElement | null = null;
 let vehiclesSection: HTMLElement | null = null;
@@ -29,7 +55,158 @@ let marsSimSection: HTMLElement | null = null;
 let studioHostEl: HTMLElement | null = null;
 let marsHostEl: HTMLElement | null = null;
 let descentStartBtn: HTMLButtonElement | null = null;
+let missionSelectEl: HTMLSelectElement | null = null;
+let cartridgeStatusEl: HTMLParagraphElement | null = null;
+let cartridgeSummaryEl: HTMLParagraphElement | null = null;
+let deleteMissionBtn: HTMLButtonElement | null = null;
+let exportMissionBtn: HTMLButtonElement | null = null;
+let importFileInputEl: HTMLInputElement | null = null;
 const descentVehicleButtons: HTMLButtonElement[] = [];
+
+function setCartridgeStatus(message: string, isError = false): void {
+  if (cartridgeStatusEl === null) {
+    return;
+  }
+  cartridgeStatusEl.textContent = message;
+  cartridgeStatusEl.classList.toggle("is-error", isError);
+}
+
+function renderMissionSelect(): void {
+  if (missionSelectEl === null) {
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  let foundSelected = false;
+  let selectedSource: "builtin" | "user" | "override" = "builtin";
+
+  for (let i = 0; i < missionCatalog.length; i = (i + 1) | 0) {
+    const item = missionCatalog[i];
+    if (item === undefined) {
+      continue;
+    }
+    const opt = document.createElement("option");
+    opt.value = item.id;
+    const tag =
+      item.source === "user"
+        ? " [local]"
+        : item.source === "override"
+          ? " [override]"
+          : item.cachedInDb
+            ? " [offline]"
+            : "";
+    opt.textContent = `${item.displayName}${tag}`;
+    if (item.id === selectedMissionId) {
+      opt.selected = true;
+      foundSelected = true;
+      selectedSource = item.source;
+    }
+    frag.append(opt);
+  }
+
+  missionSelectEl.replaceChildren(frag);
+  if (!foundSelected && missionCatalog[0] !== undefined) {
+    selectedMissionId = missionCatalog[0].id;
+    selectedSource = missionCatalog[0].source;
+    missionSelectEl.value = selectedMissionId;
+  }
+  if (deleteMissionBtn !== null) {
+    deleteMissionBtn.disabled = selectedSource === "builtin" || localStore === null;
+  }
+  if (exportMissionBtn !== null) {
+    exportMissionBtn.disabled = selectedMissionId.length === 0;
+  }
+}
+
+async function refreshCartridgeState(): Promise<void> {
+  const loader = getSharedMissionLoader();
+  missionCatalog = await loader.buildMissionCatalog(localStore);
+  renderMissionSelect();
+
+  if (cartridgeSummaryEl === null) {
+    return;
+  }
+  if (localStore === null) {
+    cartridgeSummaryEl.textContent = "Almacenamiento local IndexedDB no disponible.";
+    return;
+  }
+  const [planets, vehicles, missions, scripts] = await Promise.all([
+    localStore.listPlanetsMeta(),
+    localStore.listVehiclesMeta(),
+    localStore.listMissionsMeta(),
+    localStore.listFswScriptsMeta(),
+  ]);
+  cartridgeSummaryEl.textContent =
+    `IndexedDB: ${planets.length} planetas, ${vehicles.length} vehículos, ` +
+    `${missions.length} misiones, ${scripts.length} scripts FSW.`;
+}
+
+function ensureLocalStoreInitialized(): void {
+  if (storeInitStarted) {
+    return;
+  }
+  storeInitStarted = true;
+  void getSharedCartridgeStore()
+    .then(async (store) => {
+      localStore = store;
+      const savedMissionId = await store.getSetting(SETTING_LAST_MISSION_ID);
+      if (savedMissionId !== null && savedMissionId.trim().length > 0) {
+        selectedMissionId = savedMissionId;
+        if (savedMissionId === DEFAULT_MISSION_ID && descentVehicleIndex < 0) {
+          descentVehicleIndex = 0;
+          syncDescentVehicleButtons();
+        }
+      }
+      if (descentSetupSection !== null && dropZoneCleanup === null) {
+        dropZoneCleanup = attachFileDropZone(descentSetupSection, store, handleBatchImported);
+      }
+      await refreshCartridgeState();
+      setCartridgeStatus("Persistencia offline lista (arrastra .json o .js aquí).");
+    })
+    .catch((err: unknown) => {
+      localStore = null;
+      setCartridgeStatus(
+        `IndexedDB no disponible: ${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+      void refreshCartridgeState();
+    });
+}
+
+function syncDescentVehicleButtons(): void {
+  for (let i = 0; i < descentVehicleButtons.length; i = (i + 1) | 0) {
+    const item = descentVehicleButtons[i];
+    if (item !== undefined) {
+      const isSelected = i === descentVehicleIndex;
+      item.classList.toggle("is-selected", isSelected);
+      item.setAttribute("aria-pressed", isSelected ? "true" : "false");
+    }
+  }
+  if (descentStartBtn !== null) {
+    descentStartBtn.disabled = descentVehicleIndex < 0 && selectedMissionId.length === 0;
+  }
+}
+
+function handleBatchImported(result: BatchImportResult): void {
+  if (result.succeeded > 0) {
+    const firstOk = result.results.find((r) => r.ok && (r.kind === "mission" || r.kind === "mission_bundle"));
+    if (firstOk?.id !== undefined) {
+      selectedMissionId = firstOk.id;
+      if (localStore !== null) {
+        void localStore.setSetting(SETTING_LAST_MISSION_ID, selectedMissionId);
+      }
+    }
+  }
+  void refreshCartridgeState();
+  if (result.failed > 0) {
+    const firstErr = result.results.find((r) => !r.ok);
+    setCartridgeStatus(
+      `Importados: ${result.succeeded}, errores: ${result.failed}. ${firstErr?.fileName ?? ""}: ${firstErr?.error ?? ""}`,
+      true,
+    );
+  } else {
+    setCartridgeStatus(`Importados ${result.succeeded} archivo(s) en IndexedDB.`);
+  }
+}
 
 function setView(nextView: number): void {
   if (
@@ -50,6 +227,11 @@ function setView(nextView: number): void {
   simulationMenuSection.hidden = nextView !== VIEW_SIMULATION_MENU;
   descentSetupSection.hidden = nextView !== VIEW_DESCENT_SETUP;
   marsSimSection.hidden = nextView !== VIEW_MARS_SIM;
+
+  if (nextView === VIEW_DESCENT_SETUP) {
+    ensureLocalStoreInitialized();
+    renderMissionSelect();
+  }
 
   if (nextView === VIEW_VEHICLE_DETAIL && studioHostEl !== null) {
     initStudio(studioHostEl);
@@ -75,10 +257,45 @@ function handleOpenDescentSetup(): void {
 }
 
 function handleStartDescent(): void {
-  if (descentVehicleIndex < 0 || descentVehicleIndex >= VEHICLE_COUNT) {
+  const missionId = selectedMissionId.length > 0 ? selectedMissionId : DEFAULT_MISSION_ID;
+  if (descentVehicleIndex < 0 && missionId.length === 0) {
     return;
   }
-  setView(VIEW_MARS_SIM);
+  if (descentStartBtn !== null) {
+    descentStartBtn.disabled = true;
+  }
+  const loader = getSharedMissionLoader();
+  setCartridgeStatus(`Cargando misión '${missionId}' bajo demanda...`);
+
+  void loader
+    .loadMissionAssets(missionId, localStore)
+    .then(async (assets) => {
+      let useNativeMars2020 = false;
+      if (missionId === DEFAULT_MISSION_ID) {
+        const storedMission = localStore !== null ? await localStore.getMissionRaw(missionId) : null;
+        useNativeMars2020 = storedMission === null || storedMission.source !== "user";
+      }
+      if (localStore !== null) {
+        await localStore.setSetting(SETTING_LAST_MISSION_ID, missionId);
+      }
+      await refreshCartridgeState();
+      setCartridgeStatus(
+        `Misión '${missionId}' lista (${assets.loadedFrom.mission}/${assets.loadedFrom.planet}/${assets.loadedFrom.vehicle}).`,
+      );
+      setPendingMissionAssets(assets, useNativeMars2020);
+      setView(VIEW_MARS_SIM);
+    })
+    .catch((err: unknown) => {
+      setCartridgeStatus(
+        `Error cargando '${missionId}': ${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+    })
+    .finally(() => {
+      if (descentStartBtn !== null) {
+        descentStartBtn.disabled = false;
+      }
+    });
 }
 
 function handleBackToSimulationMenu(): void {
@@ -107,17 +324,91 @@ function handleDescentVehicleClick(event: MouseEvent): void {
     return;
   }
   descentVehicleIndex = index;
-  for (let i = 0; i < descentVehicleButtons.length; i = (i + 1) | 0) {
-    const item = descentVehicleButtons[i];
-    if (item !== undefined) {
-      const isSelected = i === index;
-      item.classList.toggle("is-selected", isSelected);
-      item.setAttribute("aria-pressed", isSelected ? "true" : "false");
+  if (index === 0) {
+    selectedMissionId = DEFAULT_MISSION_ID;
+    if (localStore !== null) {
+      void localStore.setSetting(SETTING_LAST_MISSION_ID, selectedMissionId);
     }
+    renderMissionSelect();
   }
-  if (descentStartBtn !== null) {
-    descentStartBtn.disabled = false;
+  syncDescentVehicleButtons();
+}
+
+function handleMissionSelectChange(): void {
+  if (missionSelectEl === null) {
+    return;
   }
+  selectedMissionId = missionSelectEl.value;
+  if (descentVehicleIndex < 0 && selectedMissionId === DEFAULT_MISSION_ID) {
+    descentVehicleIndex = 0;
+  }
+  syncDescentVehicleButtons();
+  renderMissionSelect();
+  if (localStore !== null) {
+    void localStore.setSetting(SETTING_LAST_MISSION_ID, selectedMissionId);
+  }
+}
+
+function handleImportButtonClick(): void {
+  importFileInputEl?.click();
+}
+
+function handleImportInputChange(): void {
+  if (importFileInputEl === null || importFileInputEl.files === null || localStore === null) {
+    return;
+  }
+  const files = importFileInputEl.files;
+  if (files.length === 0) {
+    return;
+  }
+  const loader = getSharedMissionLoader();
+  void importLocalFiles(files, localStore, loader).then((res) => {
+    if (importFileInputEl !== null) {
+      importFileInputEl.value = "";
+    }
+    handleBatchImported(res);
+  });
+}
+
+function handleExportMissionClick(): void {
+  if (localStore === null) {
+    setCartridgeStatus("IndexedDB no disponible para exportar.", true);
+    return;
+  }
+  const missionId = selectedMissionId;
+  setCartridgeStatus(`Empaquetando '${missionId}' para descarga local...`);
+  void exportMissionBundleToJson(missionId, localStore, getSharedMissionLoader())
+    .then(({ fileName, jsonText }) => {
+      triggerLocalJsonDownload(fileName, jsonText);
+      setCartridgeStatus(`Exportado '${fileName}' localmente (0 backend).`);
+      return refreshCartridgeState();
+    })
+    .catch((err: unknown) => {
+      setCartridgeStatus(
+        `Error exportando '${missionId}': ${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+    });
+}
+
+function handleDeleteMissionClick(): void {
+  if (localStore === null) {
+    return;
+  }
+  const missionId = selectedMissionId;
+  void localStore
+    .deleteMission(missionId)
+    .then(() => {
+      getSharedMissionLoader().invalidateEntry("mission", missionId);
+      setCartridgeStatus(`Misión local '${missionId}' eliminada de IndexedDB.`);
+      return refreshCartridgeState();
+    })
+    .catch((err: unknown) => {
+      setCartridgeStatus(
+        `Error eliminando '${missionId}': ${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+    });
 }
 
 function handleOpenVehicles(): void {
@@ -340,15 +631,65 @@ function buildDescentSetupSection(): HTMLElement {
     list.append(btn);
   }
 
+  const cartridgePanel = document.createElement("div");
+  cartridgePanel.className = "cartridge-panel";
+
+  const panelTitle = document.createElement("h2");
+  panelTitle.className = "cartridge-panel-title";
+  panelTitle.textContent = "Cartuchos de misión locales (IndexedDB / Offline)";
+
+  const selectRow = document.createElement("label");
+  selectRow.className = "cartridge-row";
+  const selectLabel = document.createElement("span");
+  selectLabel.textContent = "Misión:";
+  const missionSelect = document.createElement("select");
+  missionSelect.className = "cartridge-select";
+  missionSelect.addEventListener("change", handleMissionSelectChange);
+  missionSelectEl = missionSelect;
+  selectRow.append(selectLabel, missionSelect);
+
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.multiple = true;
+  fileInput.accept = ".json,.js,.mjs";
+  fileInput.hidden = true;
+  fileInput.addEventListener("change", handleImportInputChange);
+  importFileInputEl = fileInput;
+
+  const toolRow = document.createElement("div");
+  toolRow.className = "cartridge-actions";
+  const importBtn = createMenuButton("Importar .json / .js", true);
+  importBtn.addEventListener("click", handleImportButtonClick);
+  const exportBtn = createMenuButton("Exportar misión (.json)", true);
+  exportBtn.addEventListener("click", handleExportMissionClick);
+  exportMissionBtn = exportBtn;
+  const deleteBtn = createMenuButton("Eliminar local", false);
+  deleteBtn.addEventListener("click", handleDeleteMissionClick);
+  deleteMissionBtn = deleteBtn;
+  toolRow.append(importBtn, exportBtn, deleteBtn, fileInput);
+
+  const summary = document.createElement("p");
+  summary.className = "cartridge-meta";
+  summary.textContent = "Carga perezosa activa: los JSON se descargan solo al iniciar o exportar.";
+  cartridgeSummaryEl = summary;
+
+  const status = document.createElement("p");
+  status.className = "cartridge-status";
+  status.textContent = "Arrastra archivos .json o .js aquí para guardarlos en el navegador.";
+  cartridgeStatusEl = status;
+
+  cartridgePanel.append(panelTitle, selectRow, toolRow, summary, status);
+
   const actions = document.createElement("div");
   actions.className = "descent-actions";
 
-  const startButton = createMenuButton("Iniciar", false);
+  const startButton = createMenuButton("Iniciar", true);
   startButton.addEventListener("click", handleStartDescent);
   descentStartBtn = startButton;
 
   actions.append(startButton);
-  section.append(header, list, actions);
+  section.append(header, list, cartridgePanel, actions);
+  renderMissionSelect();
   return section;
 }
 

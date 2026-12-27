@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "id": "earth_us76",
+  "display_name": "Earth (WGS-84 + US Standard Atmosphere 1976)",
+  "mu": 398600441800000.0,
+  "r_eq": 6378137.0,
+  "r_mean": 6371008.8,
+  "landing_elev_m": 0.0,
+  "j2": 0.00108262668,
+  "omega_vec_mcmf": [0.0, 0.0, 0.00007292115],
+  "landing_lat_deg": 28.5,
+  "has_atmosphere": true,
+  "r_spec": 287.05287,
+  "gamma": 1.4,
+  "k_sutton_graves": 0.00017415,
+  "sutherland_mu0": 0.00001716,
+  "sutherland_t0": 273.15,
+  "sutherland_s": 110.4,
+  "ionization_energy_ev": 14.53,
+  "shock_rad_coeff": 320.0,
+  "shock_rad_vel_threshold_m_s": 6500.0,
+  "post_shock_dissoc_temp_k": 2800.0,
+  "post_shock_dissoc_amp_k": 6500.0,
+  "post_shock_dissoc_scale_k": 11000.0,
+  "post_shock_dissoc_slope": 0.095,
+  "plasma_rgb": [0.75, 0.85, 1.0],
+  "atmosphere_profile": {
+    "kind": "tabulated",
+    "h_min_m": 0.0,
+    "dh_m": 300.0,
+    "upper_scale_height_m": 5476.0,
+    "knots": [
+      { "alt_m": 0.0, "temp_k": 288.15, "pressure_pa": 101325.0, "density_kg_m3": 1.225 },
+      { "alt_m": 5000.0, "temp_k": 255.68, "pressure_pa": 54048.0, "density_kg_m3": 0.73643 },
+      { "alt_m": 11019.0, "temp_k": 216.65, "pressure_pa": 22632.0, "density_kg_m3": 0.36392 },
+      { "alt_m": 20063.0, "temp_k": 216.65, "pressure_pa": 5474.9, "density_kg_m3": 0.088035 },
+      { "alt_m": 32162.0, "temp_k": 228.65, "pressure_pa": 868.02, "density_kg_m3": 0.013225 },
+      { "alt_m": 47350.0, "temp_k": 270.65, "pressure_pa": 110.91, "density_kg_m3": 0.0014275 },
+      { "alt_m": 51413.0, "temp_k": 270.65, "pressure_pa": 66.939, "density_kg_m3": 0.0008616 },
+      { "alt_m": 71802.0, "temp_k": 214.65, "pressure_pa": 3.9564, "density_kg_m3": 0.000064211 },
+      { "alt_m": 86000.0, "temp_k": 186.946, "pressure_pa": 0.37338, "density_kg_m3": 0.000006958 },
+      { "alt_m": 120000.0, "temp_k": 186.946, "pressure_pa": 0.000746, "density_kg_m3": 0.0000000139 }
+    ]
+  },
+  "terrain_materials": [
+    {
+      "static_friction": 0.68,
+      "dynamic_friction": 0.58,
+      "restitution": 0.08,
+      "kc_n_mn1": 22000.0,
+      "kphi_n_mn2": 1800000.0,
+      "sinkage_exponent_n": 0.85,
+      "cohesion_pa": 8000.0,
+      "friction_angle_rad": 0.5934119456780721,
+      "shear_modulus_k_m": 0.018,
+      "is_deformable": true
+    },
+    {
+      "static_friction": 0.48,
+      "dynamic_friction": 0.38,
+      "restitution": 0.04,
+      "kc_n_mn1": 990.0,
+      "kphi_n_mn2": 1530000.0,
+      "sinkage_exponent_n": 1.1,
+      "cohesion_pa": 1040.0,
+      "friction_angle_rad": 0.4886921905584123,
+      "shear_modulus_k_m": 0.025,
+      "is_deformable": true
+    },
+    {
+      "static_friction": 0.8,
+      "dynamic_friction": 0.72,
+      "restitution": 0.25,
+      "kc_n_mn1": 100000000.0,
+      "kphi_n_mn2": 1000000000.0,
+      "sinkage_exponent_n": 1.0,
+      "cohesion_pa": 45000.0,
+      "friction_angle_rad": 0.6457718232379019,
+      "shear_modulus_k_m": 0.004,
+      "is_deformable": false
+    }
+  ]
+}

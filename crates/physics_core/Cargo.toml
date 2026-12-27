@@ -12,6 +12,8 @@ nalgebra = { workspace = true }
 glamx = { workspace = true }
 rand_xoshiro = { workspace = true }
 rand_core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

@@ -126,6 +126,57 @@ body {
   gap: 8px;
 }
 
+.cartridge-panel {
+  max-width: 680px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px dashed #999;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.view.is-drag-over .cartridge-panel {
+  border-color: #d94b1e;
+  outline: 2px solid rgba(217, 75, 30, 0.35);
+}
+
+.cartridge-panel-title {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.cartridge-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+}
+
+.cartridge-select {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font: inherit;
+}
+
+.cartridge-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cartridge-meta,
+.cartridge-status {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.cartridge-status.is-error {
+  color: #b42318;
+}
+
 .mars-hud {
   position: absolute;
   top: 16px;

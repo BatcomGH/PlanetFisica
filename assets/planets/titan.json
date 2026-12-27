@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "id": "titan",
+  "display_name": "Titan (Huygens HASI Dense N2/CH4 Atmosphere)",
+  "mu": 8978138200000.0,
+  "r_eq": 2574730.0,
+  "r_mean": 2574730.0,
+  "landing_elev_m": 0.0,
+  "j2": 0.00003346,
+  "omega_vec_mcmf": [0.0, 0.0, 0.0000045607],
+  "landing_lat_deg": -10.3,
+  "has_atmosphere": true,
+  "r_spec": 290.0,
+  "gamma": 1.39,
+  "k_sutton_graves": 0.00017407,
+  "sutherland_mu0": 0.00001663,
+  "sutherland_t0": 273.15,
+  "sutherland_s": 107.0,
+  "ionization_energy_ev": 14.5,
+  "shock_rad_coeff": 950.0,
+  "shock_rad_vel_threshold_m_s": 3800.0,
+  "post_shock_dissoc_temp_k": 2500.0,
+  "post_shock_dissoc_amp_k": 6000.0,
+  "post_shock_dissoc_scale_k": 10000.0,
+  "post_shock_dissoc_slope": 0.09,
+  "plasma_rgb": [0.85, 0.45, 1.0],
+  "atmosphere_profile": {
+    "kind": "tabulated",
+    "h_min_m": 0.0,
+    "dh_m": 1000.0,
+    "upper_scale_height_m": 44000.0,
+    "knots": [
+      { "alt_m": 0.0, "temp_k": 93.65, "pressure_pa": 146700.0, "density_kg_m3": 5.4016 },
+      { "alt_m": 18000.0, "temp_k": 78.0, "pressure_pa": 56540.0, "density_kg_m3": 2.4996 },
+      { "alt_m": 44000.0, "temp_k": 70.4, "pressure_pa": 11590.0, "density_kg_m3": 0.5677 },
+      { "alt_m": 120000.0, "temp_k": 155.0, "pressure_pa": 563.0, "density_kg_m3": 0.012525 },
+      { "alt_m": 250000.0, "temp_k": 186.0, "pressure_pa": 24.1, "density_kg_m3": 0.0004468 },
+      { "alt_m": 511000.0, "temp_k": 156.9, "pressure_pa": 0.056, "density_kg_m3": 0.00000123 }
+    ]
+  },
+  "terrain_materials": [
+    {
+      "static_friction": 0.5,
+      "dynamic_friction": 0.4,
+      "restitution": 0.06,
+      "kc_n_mn1": 9500.0,
+      "kphi_n_mn2": 680000.0,
+      "sinkage_exponent_n": 0.9,
+      "cohesion_pa": 2800.0,
+      "friction_angle_rad": 0.5061454830783556,
+      "shear_modulus_k_m": 0.022,
+      "is_deformable": true
+    },
+    {
+      "static_friction": 0.38,
+      "dynamic_friction": 0.3,
+      "restitution": 0.03,
+      "kc_n_mn1": 1100.0,
+      "kphi_n_mn2": 140000.0,
+      "sinkage_exponent_n": 1.1,
+      "cohesion_pa": 250.0,
+      "friction_angle_rad": 0.47123889803846897,
+      "shear_modulus_k_m": 0.035,
+      "is_deformable": true
+    },
+    {
+      "static_friction": 0.8,
+      "dynamic_friction": 0.72,
+      "restitution": 0.25,
+      "kc_n_mn1": 100000000.0,
+      "kphi_n_mn2": 1000000000.0,
+      "sinkage_exponent_n": 1.0,
+      "cohesion_pa": 45000.0,
+      "friction_angle_rad": 0.6457718232379019,
+      "shear_modulus_k_m": 0.004,
+      "is_deformable": false
+    }
+  ]
+}

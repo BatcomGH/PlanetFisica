@@ -768,7 +768,22 @@ impl PhysicsSimulation {
     }
 
     //Inserta un cuerpo rígido aerodinámico genérico con su malla SoA, gestor de masa y solver térmico opcional
-    pub fn spawn_aero_body(&mut self, mut cfg: AeroBodySpawnConfig) -> usize {
+    pub fn spawn_aero_body(&mut self, cfg: AeroBodySpawnConfig) -> usize {
+        let col = compound_ball_collider(
+            cfg.collider_radius_m.max(0.05),
+            cfg.collision_groups,
+            cfg.friction,
+            cfg.restitution,
+        );
+        self.spawn_aero_body_with_collider(cfg, col)
+    }
+
+    //Inserta un cuerpo rígido aerodinámico genérico usando un colisionador compuesto Rapier explícito
+    pub fn spawn_aero_body_with_collider(
+        &mut self,
+        mut cfg: AeroBodySpawnConfig,
+        col: ColliderBuilder,
+    ) -> usize {
         cfg.mass_manager.recompute();
         let p_in = cfg.mass_manager.composite().principal_inertia;
         let inertia = Vector::new(p_in.x, p_in.y, p_in.z);
@@ -784,13 +799,6 @@ impl PhysicsSimulation {
             .can_sleep(false)
             .ccd_enabled(true)
             .allow_fast_rotation(true);
-
-        let col = compound_ball_collider(
-            cfg.collider_radius_m.max(0.05),
-            cfg.collision_groups,
-            cfg.friction,
-            cfg.restitution,
-        );
 
         let (handle, _) = self.world.insert(body, col);
         let mass_id = self
@@ -1108,6 +1116,32 @@ impl PhysicsSimulation {
         suspended_spec: Option<SuspendedVehicleSpec>,
         enable_engines: bool,
     ) -> RigidBodyHandle {
+        let col = compound_cuboid_collider(
+            stage_spec.collider_half_extents,
+            InteractionGroups::none(),
+            0.5,
+            0.0,
+        );
+        self.spawn_powered_stage_with_collider(
+            stage_pos_local,
+            initial_vel,
+            stage_spec,
+            suspended_spec,
+            enable_engines,
+            col,
+        )
+    }
+
+    //Instancia una etapa propulsada usando un colisionador compuesto Rapier explícito (.density(0.0))
+    pub fn spawn_powered_stage_with_collider(
+        &mut self,
+        stage_pos_local: Vec3Local,
+        initial_vel: Vec3Local,
+        stage_spec: PoweredStageSpec,
+        suspended_spec: Option<SuspendedVehicleSpec>,
+        enable_engines: bool,
+        col: ColliderBuilder,
+    ) -> RigidBodyHandle {
         let mut prop = PropulsionSystem::new(stage_spec.propulsion);
         prop.set_engines_enabled(enable_engines);
 
@@ -1128,7 +1162,7 @@ impl PhysicsSimulation {
             sc_mass_mgr.set_component(
                 slot,
                 SubMass::solid_sphere(tank.fuel_mass_kg(), tank.pos_body, tank.radius_m),
-                true,
+                tank.initial_fuel_mass_kg() > 0.0,
             );
         }
         sc_mass_mgr.recompute();
@@ -1140,12 +1174,7 @@ impl PhysicsSimulation {
                 .linvel(initial_vel.to_glam())
                 .can_sleep(false)
                 .ccd_enabled(true),
-            compound_cuboid_collider(
-                stage_spec.collider_half_extents,
-                InteractionGroups::none(),
-                0.5,
-                0.0,
-            ),
+            col,
         );
         let sc_mass_id = self
             .mass_pool
@@ -1185,6 +1214,9 @@ impl PhysicsSimulation {
             self.surface_vehicle = None;
         }
 
+        self.summary.fuel_remaining_kg = prop.remaining_propellant_kg();
+        self.summary.altitude_agl_m = self.spherical_altitude_agl(stage_pos_local);
+        self.summary.vert_speed_m_s = initial_vel.y();
         self.powered_propulsion = Some(prop);
         self.powered_handle = Some(sc_handle);
         self.powered_mass_id = Some(sc_mass_id);
@@ -1399,6 +1431,7 @@ impl PhysicsSimulation {
             &self.world.colliders,
         );
 
+        self.summary.fuel_remaining_kg = prop.remaining_propellant_kg();
         self.powered_propulsion = Some(prop);
         self.powered_handle = Some(sc_handle);
         self.powered_mass_id = Some(sc_mass_id);

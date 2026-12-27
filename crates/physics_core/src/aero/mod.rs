@@ -1,6 +1,7 @@
 //Orquestador del kernel aerodinámico por paneles (versión escalar y SIMD de 128 bits).
 
 pub mod damping;
+pub mod generators;
 pub mod mesh_soa;
 pub mod parachute;
 pub mod regimes;

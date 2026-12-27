@@ -52,9 +52,13 @@ import {
   PSI_WIND_X_M_S,
   PSI_WIND_Z_M_S,
   TEL_ALTITUDE_AGL_M,
+  TEL_DYNAMIC_PRESSURE_PA,
   TEL_EDL_PHASE,
   TEL_LOG10_NE,
+  TEL_MACH,
   TEL_MAX_WALL_TEMP_K,
+  TEL_PARACHUTE_TENSION_N,
+  TEL_REL_SPEED_M_S,
   TEL_SHOCK_STANDOFF_M,
   TEL_SHOCK_TEMP_K,
   TEL_STAG_HEAT_FLUX_W_M2,
@@ -62,10 +66,21 @@ import {
   TEL_VEL_DIR_X,
   TEL_VEL_DIR_Y,
   TEL_VEL_DIR_Z,
-  WasmAeroBridge,
+  type WasmAeroBridge,
 } from "../wasm_bridge";
+import {
+  DEFAULT_MAX_STEPS_PER_FRAME,
+  FRAME_BUDGET_MS,
+  VisualQualityGovernor,
+} from "../worker/sim_protocol";
+import {
+  createSimulationRuntime,
+  MainThreadSimulationRuntime,
+  type ISimulationRuntime,
+} from "../worker/sim_runtime";
 import { PsiDustParticles } from "./dust_particles";
 import { BackshellRcsRig, Mr80bPlumeRig } from "./exhaust_shader";
+import { DgbParachuteVisualRig } from "./parachute_visual";
 import { PlasmaEffectsRig } from "./plasma_shader";
 
 const SUN_SHADOW_OFFSET = 110;
@@ -85,7 +100,6 @@ const SCRATCH_INV_QUAT = new THREE.Quaternion();
 const SCRATCH_FLOW_DIR = new THREE.Vector3();
 const SCRATCH_ANCHOR_A = new THREE.Vector3();
 const SCRATCH_ANCHOR_B = new THREE.Vector3();
-const SCRATCH_CANOPY_DIR = new THREE.Vector3();
 const SCRATCH_UP_Y = new THREE.Vector3(0, 1, 0);
 const SCRATCH_SC_POS = new THREE.Vector3();
 const SCRATCH_SC_QUAT = new THREE.Quaternion();
@@ -108,62 +122,6 @@ const SCRATCH_ATMO: MarsAtmoSample = {
 const STUDIO_CABLE_COUNT = 4;
 const SKYCRANE_VISUAL_OFFSET_Y = -0.55;
 const ROVER_VISUAL_OFFSET_Y = -0.92;
-const BACKSHELL_MORTAR_BODY = new THREE.Vector3(-2.9, 0.0, 0.0);
-
-//Construye la campana supersónica Disk-Gap-Band (DGB) de 21.5 m con patrón blanco/naranja Mars 2020
-function createDgbParachuteVisual(): THREE.Group {
-  const group = new THREE.Group();
-  group.name = "DgbParachuteCanopy";
-  group.matrixAutoUpdate = false;
-
-  const whiteMat = new THREE.MeshStandardMaterial({
-    color: 0xf2f0eb,
-    roughness: 0.78,
-    metalness: 0.02,
-    side: THREE.DoubleSide,
-  });
-  const orangeMat = new THREE.MeshStandardMaterial({
-    color: 0xd94b1e,
-    roughness: 0.72,
-    metalness: 0.02,
-    side: THREE.DoubleSide,
-  });
-
-  //Disco superior (corona de 10.75 m de radio con ventilación central)
-  const diskProfile: THREE.Vector2[] = [
-    new THREE.Vector2(1.4, 3.6),
-    new THREE.Vector2(4.2, 3.25),
-    new THREE.Vector2(7.8, 2.15),
-    new THREE.Vector2(9.9, 0.9),
-  ];
-  const diskGeo = new THREE.LatheGeometry(diskProfile, 32);
-  const diskMesh = new THREE.Mesh(diskGeo, whiteMat);
-  diskMesh.matrixAutoUpdate = false;
-  diskMesh.updateMatrix();
-
-  //Banda cilíndrica inferior separada por la ranura supersónica (Gap)
-  const bandGeo = new THREE.CylinderGeometry(10.55, 10.1, 2.25, 32, 1, true);
-  bandGeo.translate(0, -1.05, 0);
-  const bandMesh = new THREE.Mesh(bandGeo, orangeMat);
-  bandMesh.matrixAutoUpdate = false;
-  bandMesh.updateMatrix();
-
-  //Gajos naranjas radiales sobre el disco superior
-  const accentGeo = new THREE.RingGeometry(4.2, 9.75, 16, 1, 0, Math.PI * 0.4);
-  accentGeo.rotateX(-Math.PI * 0.5);
-  accentGeo.translate(0, 2.35, 0);
-  for (let i = 0; i < 4; i = (i + 1) | 0) {
-    const gore = new THREE.Mesh(accentGeo, orangeMat);
-    gore.rotation.y = (i * Math.PI) * 0.5;
-    gore.matrixAutoUpdate = false;
-    gore.updateMatrix();
-    group.add(gore);
-  }
-
-  group.add(diskMesh, bandMesh);
-  group.updateMatrix();
-  return group;
-}
 
 //Escena Three.js de alta fidelidad acoplada en Zero-Copy al motor Rust/WASM con matrixAutoUpdate = false
 export class MarsEdlScene {
@@ -174,7 +132,8 @@ export class MarsEdlScene {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly timer: THREE.Timer;
-  private readonly bridge: WasmAeroBridge;
+  private readonly runtime: ISimulationRuntime;
+  private readonly qualityGovernor: VisualQualityGovernor;
   private readonly hud: EdlTelemetryHud;
 
   private readonly skyRig: MarsSkyRig;
@@ -189,9 +148,7 @@ export class MarsEdlScene {
   private readonly attachedHeatShieldRoot: THREE.Group;
   private readonly attachedPayloadGroup: THREE.Group;
   private readonly detachedHeatShieldGroup: THREE.Group;
-  private readonly parachuteGroup: THREE.Group;
-  private readonly riserLine: THREE.Line;
-  private readonly riserPositions: Float32Array;
+  private readonly parachuteRig: DgbParachuteVisualRig;
   private readonly skycraneGroup: THREE.Group;
   private readonly stowedRoverUnderSkycrane: THREE.Group;
   private readonly mr80bPlumes: Mr80bPlumeRig;
@@ -210,6 +167,7 @@ export class MarsEdlScene {
   private active = false;
   private disposed = false;
   private hasActivatedOnce = false;
+  private customMissionActive = false;
   private hudElapsed = 0;
   private fpsAccumTime = 0;
   private fpsFrames = 0;
@@ -223,9 +181,10 @@ export class MarsEdlScene {
     this.handleResize();
   };
 
-  private constructor(container: HTMLElement, bridge: WasmAeroBridge) {
+  private constructor(container: HTMLElement, runtime: ISimulationRuntime) {
     this.container = container;
-    this.bridge = bridge;
+    this.runtime = runtime;
+    this.qualityGovernor = new VisualQualityGovernor(FRAME_BUDGET_MS);
 
     const width = Math.max(container.clientWidth | 0, 1);
     const height = Math.max(container.clientHeight | 0, 1);
@@ -364,21 +323,9 @@ export class MarsEdlScene {
     this.detachedHeatShieldGroup.updateMatrix();
     this.scene.add(this.detachedHeatShieldGroup);
 
-    //3. Paracaídas supersónico DGB de 21.5 m y línea de suspensión de 45.6 m (slot 2)
-    this.parachuteGroup = createDgbParachuteVisual();
-    this.parachuteGroup.visible = false;
-    this.scene.add(this.parachuteGroup);
-
-    this.riserPositions = new Float32Array(6);
-    const riserGeo = new THREE.BufferGeometry();
-    riserGeo.setAttribute("position", new THREE.BufferAttribute(this.riserPositions, 3));
-    const riserMat = new THREE.LineBasicMaterial({ color: 0xe6dcc8 });
-    this.riserLine = new THREE.Line(riserGeo, riserMat);
-    this.riserLine.matrixAutoUpdate = false;
-    this.riserLine.frustumCulled = false;
-    this.riserLine.visible = false;
-    this.riserLine.updateMatrix();
-    this.scene.add(this.riserLine);
+    //3. Paracaídas supersónico DGB de 21.5 m (80 gajos, 80 líneas, brida triple, inflación y respiración GPU)
+    this.parachuteRig = new DgbParachuteVisualRig();
+    this.scene.add(this.parachuteRig.root);
 
     //4. Skycrane (slot 3) + Rover estibado antes de bridas + 8 plumas MR-80B
     this.skycraneGroup = new THREE.Group();
@@ -505,29 +452,34 @@ export class MarsEdlScene {
         this.resetSkycraneScenario();
       },
       onDeployParachute: () => {
-        this.bridge.deployParachute();
+        this.runtime.deployParachute();
       },
       onEjectHeatshield: () => {
-        this.bridge.ejectHeatshield();
+        this.runtime.ejectHeatshield();
       },
       onTimeScaleChange: (scale: number) => {
-        this.bridge.setTimeScale(scale);
+        this.runtime.setTimeScale(scale);
       },
     });
   }
 
   public static async create(container: HTMLElement): Promise<MarsEdlScene> {
-    const bridge = await WasmAeroBridge.create();
-    const instance = new MarsEdlScene(container, bridge);
+    const runtime = await createSimulationRuntime({
+      maxStepsPerFrame: DEFAULT_MAX_STEPS_PER_FRAME,
+    });
+    const instance = new MarsEdlScene(container, runtime);
     instance.resetEntryScenario();
     await instance.renderer.compileAsync(instance.scene, instance.camera);
+    instance.syncFromWasm(0);
     return instance;
   }
 
   public resetEntryScenario(): void {
-    this.bridge.setTimeScale(1);
-    this.bridge.setAutoSequence(true);
-    this.bridge.resetMars2020Entry(DEFAULT_ENTRY_SEED);
+    this.customMissionActive = false;
+    this.parachuteRig.reset();
+    this.runtime.setTimeScale(1);
+    this.runtime.setAutoSequence(true);
+    this.runtime.resetMars2020Entry(DEFAULT_ENTRY_SEED);
     this.hud.highlightSpeed(1);
     this.lastPhase = -1;
 
@@ -536,13 +488,15 @@ export class MarsEdlScene {
     this.controls.update();
 
     this.syncFromWasm(0);
-    this.hud.update(this.bridge.telemetry, this.bridge.gncState, this.currentFps);
+    this.hud.update(this.runtime.telemetry, this.runtime.gncState, this.currentFps);
   }
 
   public resetSkycraneScenario(): void {
-    this.bridge.setTimeScale(1);
-    this.bridge.setAutoSequence(true);
-    this.bridge.resetSkycraneLanding(DEFAULT_SKYCRANE_SEED);
+    this.customMissionActive = false;
+    this.parachuteRig.reset();
+    this.runtime.setTimeScale(1);
+    this.runtime.setAutoSequence(true);
+    this.runtime.resetSkycraneLanding(DEFAULT_SKYCRANE_SEED);
     this.hud.highlightSpeed(1);
     this.lastPhase = -1;
 
@@ -551,7 +505,28 @@ export class MarsEdlScene {
     this.controls.update();
 
     this.syncFromWasm(0);
-    this.hud.update(this.bridge.telemetry, this.bridge.gncState, this.currentFps);
+    this.hud.update(this.runtime.telemetry, this.runtime.gncState, this.currentFps);
+  }
+
+  //Carga un paquete JSON validado (Planeta + Vehículo + Manifiesto) sobre el runtime sin recompilar WASM
+  public async loadCustomMission(
+    planetJson: string,
+    vehicleJson: string,
+    missionJson: string,
+  ): Promise<void> {
+    this.customMissionActive = true;
+    this.parachuteRig.reset();
+    await this.runtime.initMissionFromJson(planetJson, vehicleJson, missionJson);
+    this.runtime.setTimeScale(1);
+    this.hud.highlightSpeed(1);
+    this.lastPhase = -1;
+
+    this.controls.target.set(0, 0, 0);
+    this.camera.position.set(14.0, 6.5, 16.0);
+    this.controls.update();
+
+    this.syncFromWasm(0);
+    this.hud.update(this.runtime.telemetry, this.runtime.gncState, this.currentFps);
   }
 
   public setActive(active: boolean): void {
@@ -560,7 +535,7 @@ export class MarsEdlScene {
     }
     this.active = active;
     if (active) {
-      if (this.hasActivatedOnce) {
+      if (this.hasActivatedOnce && !this.customMissionActive) {
         this.resetEntryScenario();
       }
       this.hasActivatedOnce = true;
@@ -576,8 +551,29 @@ export class MarsEdlScene {
     }
   }
 
-  public getBridge(): WasmAeroBridge {
-    return this.bridge;
+  public getRuntime(): ISimulationRuntime {
+    return this.runtime;
+  }
+
+  public getBridge(): WasmAeroBridge | null {
+    return this.runtime instanceof MainThreadSimulationRuntime ? this.runtime.getBridge() : null;
+  }
+
+  public getVisualQualityTier(): number {
+    return this.qualityGovernor.getTier();
+  }
+
+  //Aplica degradación estrictamente visual (partículas PSI, sombras, DPR) sin alterar dt ni f64
+  private applyVisualQuality(): void {
+    const shadowsEnabled = this.qualityGovernor.getShadowsEnabled();
+    this.sunLight.castShadow = shadowsEnabled;
+    this.renderer.shadowMap.enabled = shadowsEnabled;
+    this.dustParticles.setParticleScale(this.qualityGovernor.getPsiParticleScale());
+    const dpr = window.devicePixelRatio || 1;
+    const targetDpr = Math.min(dpr, this.qualityGovernor.getMaxPixelRatio());
+    if (this.renderer.getPixelRatio() !== targetDpr) {
+      this.renderer.setPixelRatio(targetDpr);
+    }
   }
 
   public getRendererInfo(): { calls: number; triangles: number; fps: number } {
@@ -590,12 +586,12 @@ export class MarsEdlScene {
 
   //Sincroniza matrices Three.js (matrixAutoUpdate = false), planeta 1:1, plasma y polvo PSI sin alocaciones
   private syncFromWasm(dtSeconds: number): void {
-    const tel = this.bridge.telemetry;
-    const primaryActive = this.bridge.isBodySlotActive(BODY_SLOT_PRIMARY);
-    const hsActive = this.bridge.isBodySlotActive(BODY_SLOT_HEATSHIELD);
-    const canopyActive = this.bridge.isBodySlotActive(BODY_SLOT_CANOPY);
-    const skycraneActive = this.bridge.isBodySlotActive(BODY_SLOT_SKYCRANE);
-    const roverActive = this.bridge.isBodySlotActive(BODY_SLOT_ROVER);
+    const tel = this.runtime.telemetry;
+    const primaryActive = this.runtime.isBodySlotActive(BODY_SLOT_PRIMARY);
+    const hsActive = this.runtime.isBodySlotActive(BODY_SLOT_HEATSHIELD);
+    const canopyActive = this.runtime.isBodySlotActive(BODY_SLOT_CANOPY);
+    const skycraneActive = this.runtime.isBodySlotActive(BODY_SLOT_SKYCRANE);
+    const roverActive = this.runtime.isBodySlotActive(BODY_SLOT_ROVER);
     const phase = (tel[TEL_EDL_PHASE] ?? 0) | 0;
 
     //Determina el slot rastreado como pivote visual (0, 0, 0) para cámara libre de jitter
@@ -607,7 +603,7 @@ export class MarsEdlScene {
     } else if (!primaryActive && roverActive) {
       trackedSlot = BODY_SLOT_ROVER;
     }
-    this.bridge.readBodyTransform(trackedSlot, SCRATCH_TRACKED_REL, SCRATCH_QUAT);
+    this.runtime.readBodyTransform(trackedSlot, SCRATCH_TRACKED_REL, SCRATCH_QUAT);
     const tx = SCRATCH_TRACKED_REL.x;
     const ty = SCRATCH_TRACKED_REL.y;
     const tz = SCRATCH_TRACKED_REL.z;
@@ -628,7 +624,7 @@ export class MarsEdlScene {
     //1. Cápsula primaria + escudo térmico acoplado + carga interna estibada + plasma volumétrico
     this.primaryGroup.visible = primaryActive;
     if (primaryActive) {
-      this.bridge.readBodyTransform(BODY_SLOT_PRIMARY, SCRATCH_POS, SCRATCH_QUAT);
+      this.runtime.readBodyTransform(BODY_SLOT_PRIMARY, SCRATCH_POS, SCRATCH_QUAT);
       this.primaryGroup.position.set(SCRATCH_POS.x - tx, SCRATCH_POS.y - ty, SCRATCH_POS.z - tz);
       this.primaryGroup.quaternion.copy(SCRATCH_QUAT);
       this.primaryGroup.updateMatrix();
@@ -656,20 +652,20 @@ export class MarsEdlScene {
           SCRATCH_FLOW_DIR.z,
           !hsActive,
         );
-        this.backshellRcsRig.update(dtSeconds, this.bridge.rcsThrusters, true);
+        this.backshellRcsRig.update(dtSeconds, this.runtime.rcsThrusters, true);
       } else {
         this.plasmaRig.root.visible = false;
-        this.backshellRcsRig.update(dtSeconds, this.bridge.rcsThrusters, false);
+        this.backshellRcsRig.update(dtSeconds, this.runtime.rcsThrusters, false);
       }
     } else {
       this.plasmaRig.root.visible = false;
-      this.backshellRcsRig.update(dtSeconds, this.bridge.rcsThrusters, false);
+      this.backshellRcsRig.update(dtSeconds, this.runtime.rcsThrusters, false);
     }
 
     //2. Escudo térmico eyectado
     this.detachedHeatShieldGroup.visible = hsActive;
     if (hsActive) {
-      this.bridge.readBodyTransform(BODY_SLOT_HEATSHIELD, SCRATCH_POS, SCRATCH_QUAT);
+      this.runtime.readBodyTransform(BODY_SLOT_HEATSHIELD, SCRATCH_POS, SCRATCH_QUAT);
       this.detachedHeatShieldGroup.position.set(
         SCRATCH_POS.x - tx,
         SCRATCH_POS.y - ty,
@@ -679,48 +675,51 @@ export class MarsEdlScene {
       this.detachedHeatShieldGroup.updateMatrix();
     }
 
-    //3. Paracaídas DGB y línea de 45.6 m
-    this.parachuteGroup.visible = canopyActive;
-    this.riserLine.visible = canopyActive && primaryActive;
+    //3. Paracaídas DGB de 80 gajos, bolsa de despliegue, brida triple y 80 líneas de suspensión
     if (canopyActive) {
-      this.bridge.readBodyTransform(BODY_SLOT_CANOPY, SCRATCH_POS, SCRATCH_QUAT);
-      const cx = SCRATCH_POS.x - tx;
-      const cy = SCRATCH_POS.y - ty;
-      const cz = SCRATCH_POS.z - tz;
-      this.parachuteGroup.position.set(cx, cy, cz);
-
-      if (primaryActive) {
-        SCRATCH_ANCHOR_A.copy(BACKSHELL_MORTAR_BODY)
-          .applyQuaternion(this.primaryGroup.quaternion)
-          .add(this.primaryGroup.position);
-
-        SCRATCH_CANOPY_DIR.set(
-          cx - SCRATCH_ANCHOR_A.x,
-          cy - SCRATCH_ANCHOR_A.y,
-          cz - SCRATCH_ANCHOR_A.z,
-        );
-        if (SCRATCH_CANOPY_DIR.lengthSq() > 1e-4) {
-          SCRATCH_CANOPY_DIR.normalize();
-          this.parachuteGroup.quaternion.setFromUnitVectors(SCRATCH_UP_Y, SCRATCH_CANOPY_DIR);
-        }
-
-        this.riserPositions[0] = SCRATCH_ANCHOR_A.x;
-        this.riserPositions[1] = SCRATCH_ANCHOR_A.y;
-        this.riserPositions[2] = SCRATCH_ANCHOR_A.z;
-        this.riserPositions[3] = cx;
-        this.riserPositions[4] = cy;
-        this.riserPositions[5] = cz;
-        const riserAttr = this.riserLine.geometry.getAttribute("position") as THREE.BufferAttribute;
-        riserAttr.needsUpdate = true;
-      }
-      this.parachuteGroup.updateMatrix();
+      this.runtime.readBodyTransform(BODY_SLOT_CANOPY, SCRATCH_POS, SCRATCH_QUAT);
+      this.parachuteRig.update(
+        dtSeconds,
+        true,
+        primaryActive,
+        SCRATCH_POS.x - tx,
+        SCRATCH_POS.y - ty,
+        SCRATCH_POS.z - tz,
+        this.primaryGroup.position,
+        this.primaryGroup.quaternion,
+        tel[TEL_REL_SPEED_M_S] ?? 0,
+        tel[TEL_MACH] ?? 0,
+        tel[TEL_DYNAMIC_PRESSURE_PA] ?? 0,
+        tel[TEL_PARACHUTE_TENSION_N] ?? 0,
+        tel[TEL_VEL_DIR_X] ?? 0,
+        tel[TEL_VEL_DIR_Y] ?? -1,
+        tel[TEL_VEL_DIR_Z] ?? 0,
+      );
+    } else {
+      this.parachuteRig.update(
+        dtSeconds,
+        false,
+        primaryActive,
+        0,
+        0,
+        0,
+        this.primaryGroup.position,
+        this.primaryGroup.quaternion,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -1,
+        0,
+      );
     }
 
     //4. Skycrane + Rover estibado hasta suelta de bridas + 8 plumas MR-80B
     this.skycraneGroup.visible = skycraneActive;
     this.stowedRoverUnderSkycrane.visible = skycraneActive && !roverActive;
     if (skycraneActive) {
-      this.bridge.readBodyTransform(BODY_SLOT_SKYCRANE, SCRATCH_SC_POS, SCRATCH_SC_QUAT);
+      this.runtime.readBodyTransform(BODY_SLOT_SKYCRANE, SCRATCH_SC_POS, SCRATCH_SC_QUAT);
       SCRATCH_SC_POS.set(SCRATCH_SC_POS.x - tx, SCRATCH_SC_POS.y - ty, SCRATCH_SC_POS.z - tz);
       this.skycraneGroup.position.copy(SCRATCH_SC_POS);
       this.skycraneGroup.quaternion.copy(SCRATCH_SC_QUAT);
@@ -728,15 +727,15 @@ export class MarsEdlScene {
 
       const thrust = tel[TEL_TOTAL_THRUST_N] ?? 0;
       const throttleRatio = Math.max(0, Math.min(1.25, thrust / MR80B_MAX_CLUSTER_THRUST_N));
-      this.mr80bPlumes.update(dtSeconds, this.bridge.commandedThrottle, throttleRatio, true);
+      this.mr80bPlumes.update(dtSeconds, this.runtime.commandedThrottle, throttleRatio, true);
     } else {
-      this.mr80bPlumes.update(dtSeconds, this.bridge.commandedThrottle, 0, false);
+      this.mr80bPlumes.update(dtSeconds, this.runtime.commandedThrottle, 0, false);
     }
 
     //5. Rover Perseverance
     this.roverGroup.visible = roverActive;
     if (roverActive) {
-      this.bridge.readBodyTransform(BODY_SLOT_ROVER, SCRATCH_ROV_POS, SCRATCH_ROV_QUAT);
+      this.runtime.readBodyTransform(BODY_SLOT_ROVER, SCRATCH_ROV_POS, SCRATCH_ROV_QUAT);
       SCRATCH_ROV_POS.set(SCRATCH_ROV_POS.x - tx, SCRATCH_ROV_POS.y - ty, SCRATCH_ROV_POS.z - tz);
       this.roverGroup.position.copy(SCRATCH_ROV_POS);
       this.roverGroup.quaternion.copy(SCRATCH_ROV_QUAT);
@@ -744,7 +743,7 @@ export class MarsEdlScene {
     }
 
     //6. Cables cilíndricos 3D de estudio guiados estrictamente por poses reales de Rapier (cero trucos)
-    const gnc = this.bridge.gncState;
+    const gnc = this.runtime.gncState;
     const showCables = skycraneActive && roverActive && (gnc[GNC_BRIDLES_ACTIVE] ?? 0) > 0.5;
     for (let i = 0; i < STUDIO_CABLE_COUNT; i = (i + 1) | 0) {
       const mesh = this.cableMeshes[i];
@@ -784,7 +783,7 @@ export class MarsEdlScene {
     }
 
     //7. Sincronización del mundo planetario Marte 1:1 en Float64 con Floating Origin y LOD continuo
-    this.bridge.readCraftWorld(SCRATCH_CRAFT_WORLD);
+    this.runtime.readCraftWorld(SCRATCH_CRAFT_WORLD);
     const wx = SCRATCH_CRAFT_WORLD.x;
     const wy = SCRATCH_CRAFT_WORLD.y;
     const wz = SCRATCH_CRAFT_WORLD.z;
@@ -806,7 +805,7 @@ export class MarsEdlScene {
     this.planetGlobe.updateMatrix();
 
     //8. Campo de polvo PSI bajo el Skycrane en contacto con el regolito (Zero-Copy desde psiField)
-    const psi = this.bridge.psiField;
+    const psi = this.runtime.psiField;
     const psiHits = (psi[PSI_ACTIVE_HITS] ?? 0) | 0;
     const psiIntensity = psi[PSI_DUST_INTENSITY] ?? 0;
     const psiOutflow = psi[PSI_RADIAL_OUTFLOW_M_S] ?? 0;
@@ -862,6 +861,7 @@ export class MarsEdlScene {
   }
 
   private animate(): void {
+    const frameStartMs = performance.now();
     this.timer.update();
     const dt = this.timer.getDelta();
 
@@ -873,17 +873,26 @@ export class MarsEdlScene {
       this.fpsFrames = 0;
     }
 
-    this.bridge.step(dt);
+    this.runtime.stepFrame(dt);
     this.controls.update(dt);
     this.syncFromWasm(dt);
 
     this.hudElapsed += dt;
     if (this.hudElapsed >= HUD_UPDATE_INTERVAL) {
       this.hudElapsed = 0;
-      this.hud.update(this.bridge.telemetry, this.bridge.gncState, this.currentFps);
+      this.hud.update(this.runtime.telemetry, this.runtime.gncState, this.currentFps);
     }
 
     this.renderer.render(this.scene, this.camera);
+
+    //Protección de frame (>16.6 ms): degrada solo calidad visual (partículas PSI y sombras), nunca dt ni f64
+    const workMs = performance.now() - frameStartMs;
+    const intervalMs = dt * 1000;
+    const effectiveFrameMs =
+      workMs > FRAME_BUDGET_MS ? workMs : intervalMs > 20.0 ? intervalMs : workMs;
+    if (this.qualityGovernor.recordFrameMs(effectiveFrameMs)) {
+      this.applyVisualQuality();
+    }
   }
 
   private handleResize(): void {
@@ -911,13 +920,12 @@ export class MarsEdlScene {
     this.mr80bPlumes.dispose();
     this.backshellRcsRig.dispose();
     this.dustParticles.dispose();
-    this.riserLine.geometry.dispose();
-    (this.riserLine.material as THREE.Material).dispose();
+    this.parachuteRig.dispose();
     this.cableGeometry.dispose();
     this.bridleMaterial.dispose();
     this.umbilicalMaterial.dispose();
     this.controls.dispose();
-    this.bridge.dispose();
+    this.runtime.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

@@ -10,6 +10,7 @@ use wasm_bindgen::prelude::*;
 
 use fsw_missions::mars2020::{EdlState, Mars2020Fsw};
 use physics_core::aero::mesh_soa::AeroMeshSoa;
+use physics_core::blueprint::{BlueprintError, MissionManifest, PlanetBlueprint, VehicleBlueprint};
 use physics_core::gnc::bus::{
     CommandBus, FlightComputer, SensorBus, StepStatus, COMMAND_BUS_BYTE_LEN, COMMAND_BUS_F64_LEN,
     COMMAND_BUS_U32_BYTE_OFFSET, COMMAND_BUS_U32_LEN, SENSOR_BUS_BYTE_LEN, SENSOR_BUS_F64_LEN,
@@ -423,6 +424,22 @@ impl AeroEngine {
         self.sim_time_s
     }
 
+    //Expone el JSON congelado del VehicleBlueprint Mars 2020 para la fábrica procedural de Three.js
+    pub fn mars2020_blueprint_json(&self) -> String {
+        vehicles::MARS2020_BLUEPRINT_JSON.to_string()
+    }
+
+    //Inicializa cualquier misión (Planeta + Vehículo + Manifiesto JSON) sin recompilar Rust
+    pub fn init_mission_from_json(
+        &mut self,
+        planet_json: &str,
+        vehicle_json: &str,
+        mission_json: &str,
+    ) -> Result<(), JsValue> {
+        self.load_mission_from_json(planet_json, vehicle_json, mission_json)
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     //Inicializa la misión autónoma completa Mars 2020 desde Entry Interface (r_EI=3,522,200 m, ~630 km)
     pub fn reset_mars2020_entry(&mut self, seed: u32) {
         self.reset_mars2020_entry_on_planet(PLANET_PRESET_MARS, seed);
@@ -609,6 +626,110 @@ impl AeroEngine {
     #[inline]
     pub fn command_bus_mut(&mut self) -> &mut CommandBus {
         &mut self.command_bus.0
+    }
+
+    #[inline]
+    pub fn sim_ref(&self) -> Option<&PhysicsSimulation> {
+        self.sim.as_ref()
+    }
+
+    //Carga e instancia cualquier combinación Planeta + Vehículo + Manifiesto desde JSON (schema_version: 1)
+    pub fn load_mission_from_json(
+        &mut self,
+        planet_json: &str,
+        vehicle_json: &str,
+        mission_json: &str,
+    ) -> Result<(), BlueprintError> {
+        let planet_bp = PlanetBlueprint::from_json(planet_json)?;
+        let vehicle_bp = VehicleBlueprint::from_json(vehicle_json)?;
+        let manifest = MissionManifest::from_json(mission_json)?;
+
+        if manifest.planet_id != planet_bp.id {
+            return Err(BlueprintError::InvalidMissionManifest(format!(
+                "planet_id '{}' no coincide con '{}'",
+                manifest.planet_id, planet_bp.id
+            )));
+        }
+        if manifest.vehicle_id != vehicle_bp.id {
+            return Err(BlueprintError::InvalidMissionManifest(format!(
+                "vehicle_id '{}' no coincide con '{}'",
+                manifest.vehicle_id, vehicle_bp.id
+            )));
+        }
+
+        let planet = planet_bp.to_planet_config()?;
+        let mut sim = vehicle_bp.build_simulation(planet, manifest.random_seed)?;
+        let extent = manifest.terrain_extent_m.clamp(200.0, 40_000.0);
+        sim.attach_terrain(TerrainDem::flat_regolith(extent, 48));
+
+        let init = &manifest.initial_state_ei;
+        let pos = Vec3Local::new(init.pos_local_m[0], init.pos_local_m[1], init.pos_local_m[2]);
+        let vel = Vec3Local::new(
+            init.vel_local_m_s[0],
+            init.vel_local_m_s[1],
+            init.vel_local_m_s[2],
+        );
+        let q = init.orientation_xyzw;
+        let rot = QuatBodyToLocal::from_glam(
+            rapier3d_f64::prelude::Rotation::from_xyzw(q[0], q[1], q[2], q[3]).normalize(),
+        );
+
+        let mode = match init.spawn_mode.as_str() {
+            "mars2020_autonomous_ei" => {
+                let (_, gnc) = vehicles::spawn_mars2020_autonomous_edl(
+                    &mut sim,
+                    manifest.random_seed,
+                    [1_200.0, -650.0],
+                    1.0,
+                );
+                FswExecutionMode::Builtin(BuiltinFsw::Mars2020(gnc))
+            }
+            "aero_primary" => {
+                let p_idx =
+                    vehicle_bp.spawn_primary_stage_with_submasses(&mut sim, pos, vel, rot, &[])?;
+                let h = sim.aero_bodies[p_idx].handle;
+                let spin_world = rot.body_to_local(Vec3Body::new(
+                    init.angvel_body_rad_s[0],
+                    init.angvel_body_rad_s[1],
+                    init.angvel_body_rad_s[2],
+                ));
+                sim.world.bodies[h].set_angvel(spin_world.to_glam(), true);
+                if manifest.fsw_id == "external_js" {
+                    FswExecutionMode::ExternalJs
+                } else {
+                    FswExecutionMode::None
+                }
+            }
+            _ => {
+                let include_suspended = vehicle_bp.suspended_vehicle_blueprint().is_ok();
+                let handle = vehicle_bp.spawn_powered_stage(
+                    &mut sim,
+                    pos,
+                    vel,
+                    None,
+                    include_suspended,
+                    true,
+                )?;
+                let spin_world = rot.body_to_local(Vec3Body::new(
+                    init.angvel_body_rad_s[0],
+                    init.angvel_body_rad_s[1],
+                    init.angvel_body_rad_s[2],
+                ));
+                sim.world.bodies[handle].set_angvel(spin_world.to_glam(), true);
+                if manifest.fsw_id == "external_js" {
+                    FswExecutionMode::ExternalJs
+                } else {
+                    FswExecutionMode::None
+                }
+            }
+        };
+
+        let is_external = matches!(mode, FswExecutionMode::ExternalJs);
+        self.set_simulation_with_mode(sim, mode);
+        if is_external {
+            self.enable_external_js_fsw(manifest.random_seed as u32, 0.0);
+        }
+        Ok(())
     }
 
     pub fn set_simulation_with_mode(&mut self, sim: PhysicsSimulation, mode: FswExecutionMode) {

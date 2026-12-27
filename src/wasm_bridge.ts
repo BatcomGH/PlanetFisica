@@ -1,4 +1,4 @@
-import * as THREE from "three";
+import type * as THREE from "three";
 import initWasm, {
   AeroEngine,
   type InitOutput,
@@ -438,6 +438,13 @@ export class WasmAeroBridge {
     this.refreshViewsIfNeeded();
   }
 
+  //Carga cualquier combinación Planeta + Vehículo + Manifiesto JSON (schema_version: 1) sin recompilar WASM
+  public initMissionFromJson(planetJson: string, vehicleJson: string, missionJson: string): void {
+    this.externalFswCallback = null;
+    this.engine.init_mission_from_json(planetJson, vehicleJson, missionJson);
+    this.refreshViewsIfNeeded();
+  }
+
   public deployParachute(): boolean {
     const ok = this.engine.deploy_parachute();
     this.refreshViewsIfNeeded();
@@ -502,6 +509,22 @@ export class WasmAeroBridge {
     }
     this.engine.step(dtSeconds);
     this.refreshViewsIfNeeded();
+  }
+
+  //Copia coordenadas mundiales f64 y tiempo de simulación a un Float64Array prealocado (Zero-GC)
+  public readWorldCoordsInto(out: Float64Array, offset = 0): void {
+    out[offset] = this.engine.origin_x_f64();
+    out[offset + 1] = this.engine.origin_y_f64();
+    out[offset + 2] = this.engine.origin_z_f64();
+    out[offset + 3] = this.engine.craft_world_x_f64();
+    out[offset + 4] = this.engine.craft_world_y_f64();
+    out[offset + 5] = this.engine.craft_world_z_f64();
+    out[offset + 6] = this.engine.sim_time_s();
+    out[offset + 7] = this.engine.origin_shift_count();
+  }
+
+  public getSimTimeSeconds(): number {
+    return this.engine.sim_time_s();
   }
 
   //Lee la posición del origen flotante en Float64 mutando el vector destino sin crear objetos
